@@ -245,13 +245,13 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 				newPassword = &val
 			}
 		case "cn":
-			u.DisplayName, profileChanged = val, true
+			u.Fileas, profileChanged = val, true
 		case "givenname":
-			u.FirstName, profileChanged = val, true
+			u.Firstname, profileChanged = val, true
 		case "sn":
-			u.LastName, profileChanged = val, true
+			u.Lastname, profileChanged = val, true
 		case "initials":
-			u.MiddleName, profileChanged = val, true
+			u.Middlename, profileChanged = val, true
 		case "displayname":
 			u.Nickname, profileChanged = val, true
 		case "generationqualifier":

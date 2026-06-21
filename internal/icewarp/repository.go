@@ -100,10 +100,10 @@ func (r *Repository) List(ctx context.Context, q users.Query) ([]users.User, err
 			continue
 		}
 		out = append(out, users.User{
-			Username:    localPart(a.Email),
-			DisplayName: a.Name, // u_name; overridden by the card's fileas below
-			Email:       a.Email,
-			Disabled:    a.Disabled(),
+			Username: localPart(a.Email),
+			Fileas:   a.Name, // u_name; overridden by the card's fileas below
+			Email:    a.Email,
+			Disabled: a.Disabled(),
 		})
 	}
 
@@ -138,7 +138,7 @@ func (r *Repository) fillNames(ctx context.Context, list []users.User) {
 				return
 			}
 			cardToUser(u, card)
-			u.DisplayName = cardDisplayName(card, u.DisplayName)
+			u.Fileas = cardDisplayName(card, u.Fileas)
 		}(&list[i])
 	}
 	wg.Wait()
@@ -152,8 +152,8 @@ func (r *Repository) Create(ctx context.Context, u users.User) error {
 		StringProperty("u_mailbox", u.Username),
 		StringProperty("u_type", "0"),
 	}
-	if u.DisplayName != "" {
-		props = append(props, StringProperty("u_name", u.DisplayName))
+	if u.Fileas != "" {
+		props = append(props, StringProperty("u_name", u.Fileas))
 	}
 	if err := r.client.CreateAccount(ctx, r.domain, props...); err != nil {
 		return mapRepoError(err)
@@ -165,13 +165,13 @@ func (r *Repository) Create(ctx context.Context, u users.User) error {
 		if err != nil {
 			return mapRepoError(err)
 		}
-		setIfNonEmpty(&card, cardFirstName, u.FirstName)
-		setIfNonEmpty(&card, cardLastName, u.LastName)
-		setIfNonEmpty(&card, cardMiddleName, u.MiddleName)
+		setIfNonEmpty(&card, cardFirstname, u.Firstname)
+		setIfNonEmpty(&card, cardLastname, u.Lastname)
+		setIfNonEmpty(&card, cardMiddlename, u.Middlename)
 		setIfNonEmpty(&card, cardNickname, u.Nickname)
 		setIfNonEmpty(&card, cardSuffix, u.Suffix)
 		setIfNonEmpty(&card, cardTitle, u.Title)
-		setIfNonEmpty(&card, cardFileAs, u.DisplayName)
+		setIfNonEmpty(&card, cardFileas, u.Fileas)
 		if err := r.client.SetAccountCard(ctx, r.email(u.Username), card); err != nil {
 			return mapRepoError(err)
 		}
@@ -209,16 +209,16 @@ func (r *Repository) Update(ctx context.Context, u users.User) error {
 			cardChanged = true
 		}
 	}
-	set(cardFirstName, u.FirstName)
-	set(cardLastName, u.LastName)
-	set(cardMiddleName, u.MiddleName)
+	set(cardFirstname, u.Firstname)
+	set(cardLastname, u.Lastname)
+	set(cardMiddlename, u.Middlename)
 	set(cardNickname, u.Nickname)
 	set(cardSuffix, u.Suffix)
 	set(cardTitle, u.Title)
 	// fileas is only written when non-empty so it isn't blanked when the caller
 	// doesn't carry a display name.
-	if u.DisplayName != "" {
-		set(cardFileAs, u.DisplayName)
+	if u.Fileas != "" {
+		set(cardFileas, u.Fileas)
 	}
 	if cardChanged {
 		if err := r.client.SetAccountCard(ctx, email, card); err != nil {
@@ -273,10 +273,10 @@ func (r *Repository) fetch(ctx context.Context, username string) (users.User, er
 	}
 	card := props["a_vcard"].Card
 	u := users.User{
-		Username:    username,
-		DisplayName: cardDisplayName(card, props["u_name"].Val),
-		Email:       email,
-		Disabled:    props["u_accountdisabled"].Val == "1",
+		Username: username,
+		Fileas:   cardDisplayName(card, props["u_name"].Val),
+		Email:    email,
+		Disabled: props["u_accountdisabled"].Val == "1",
 	}
 	cardToUser(&u, card)
 	return u, nil
@@ -308,21 +308,21 @@ func localPart(email string) string {
 // nickname -> displayName, suffix -> generationQualifier,
 // title -> personalTitle, fileas ("Display as") -> cn.
 const (
-	cardFirstName  = "firstname"
-	cardLastName   = "lastname"
-	cardMiddleName = "middlename"
+	cardFirstname  = "firstname"
+	cardLastname   = "lastname"
+	cardMiddlename = "middlename"
 	cardNickname   = "nickname"
 	cardSuffix     = "suffix"
 	cardTitle      = "title"
-	cardFileAs     = "fileas"
+	cardFileas     = "fileas"
 )
 
-// cardToUser copies the card's structured-name fields onto u. DisplayName is
+// cardToUser copies the card's structured-name fields onto u. Fileas is
 // handled separately by the caller (fileas, with a fallback).
 func cardToUser(u *users.User, card AccountCard) {
-	u.FirstName = card.Get(cardFirstName)
-	u.LastName = card.Get(cardLastName)
-	u.MiddleName = card.Get(cardMiddleName)
+	u.Firstname = card.Get(cardFirstname)
+	u.Lastname = card.Get(cardLastname)
+	u.Middlename = card.Get(cardMiddlename)
 	u.Nickname = card.Get(cardNickname)
 	u.Suffix = card.Get(cardSuffix)
 	u.Title = card.Get(cardTitle)
@@ -330,8 +330,8 @@ func cardToUser(u *users.User, card AccountCard) {
 
 // hasCardName reports whether u carries any name field that lives in the card.
 func hasCardName(u users.User) bool {
-	return u.FirstName != "" || u.LastName != "" || u.MiddleName != "" ||
-		u.Nickname != "" || u.Suffix != "" || u.Title != "" || u.DisplayName != ""
+	return u.Firstname != "" || u.Lastname != "" || u.Middlename != "" ||
+		u.Nickname != "" || u.Suffix != "" || u.Title != "" || u.Fileas != ""
 }
 
 // setIfNonEmpty sets a card field only when val is non-empty, so a create never
@@ -345,7 +345,7 @@ func setIfNonEmpty(card *AccountCard, key, val string) {
 // cardDisplayName picks the account's display name: the card's "Display as"
 // (fileas) field, falling back to u_name when it is empty.
 func cardDisplayName(card AccountCard, uName string) string {
-	if fa := card.Get(cardFileAs); fa != "" {
+	if fa := card.Get(cardFileas); fa != "" {
 		return fa
 	}
 	return uName

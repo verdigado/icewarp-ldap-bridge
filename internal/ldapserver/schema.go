@@ -48,21 +48,21 @@ func (s Schema) attrs(u users.User) map[string][]string {
 		// as the federation link, so it must not change across restarts.
 		"entryuuid": {stableUUID(u.Username)},
 	}
-	if u.DisplayName != "" {
-		a["cn"] = []string{u.DisplayName}
+	if u.Fileas != "" {
+		a["cn"] = []string{u.Fileas}
 	} else {
 		a["cn"] = []string{u.Username} // cn is mandatory for person
 	}
-	if u.FirstName != "" {
-		a["givenname"] = []string{u.FirstName}
+	if u.Firstname != "" {
+		a["givenname"] = []string{u.Firstname}
 	}
-	if u.LastName != "" {
-		a["sn"] = []string{u.LastName}
+	if u.Lastname != "" {
+		a["sn"] = []string{u.Lastname}
 	}
 	// Optional name parts from the IceWarp card. Emitted only when present;
 	// Keycloak decides via its mappers whether to consume them.
-	if u.MiddleName != "" {
-		a["initials"] = []string{u.MiddleName}
+	if u.Middlename != "" {
+		a["initials"] = []string{u.Middlename}
 	}
 	if u.Nickname != "" {
 		a["displayname"] = []string{u.Nickname}
@@ -83,16 +83,16 @@ func (s Schema) attrs(u users.User) map[string][]string {
 func userFromAttrs(username string, attrs map[string][]string) users.User {
 	a := lowerKeys(attrs)
 	return users.User{
-		Username:    username,
-		DisplayName: first(a["cn"]),
-		FirstName:   first(a["givenname"]),
-		LastName:    first(a["sn"]),
-		MiddleName:  first(a["initials"]),
-		Nickname:    first(a["displayname"]),
-		Suffix:      first(a["generationqualifier"]),
-		Title:       first(a["personaltitle"]),
-		Email:       first(a["mail"]),
-		Password:    first(a["userpassword"]),
+		Username:   username,
+		Fileas:     first(a["cn"]),
+		Firstname:  first(a["givenname"]),
+		Lastname:   first(a["sn"]),
+		Middlename: first(a["initials"]),
+		Nickname:   first(a["displayname"]),
+		Suffix:     first(a["generationqualifier"]),
+		Title:      first(a["personaltitle"]),
+		Email:      first(a["mail"]),
+		Password:   first(a["userpassword"]),
 	}
 }
 

@@ -68,11 +68,11 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 // bridge is usable without a real backend.
 func seedDev(repo *memory.Repository) {
 	repo.Seed(users.User{
-		Username:    "admin",
-		DisplayName: "Admin",
-		LastName:    "Admin",
-		Email:       "admin@icewarp.local",
-		Password:    "password",
+		Username: "admin",
+		Fileas:   "Admin",
+		Lastname: "Admin",
+		Email:    "admin@icewarp.local",
+		Password: "password",
 	})
 }
 

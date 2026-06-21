@@ -18,22 +18,23 @@ var (
 	ErrInvalidCredentials = errors.New("users: invalid credentials")
 )
 
-// User is the domain object the bridge serves. It is backend-agnostic: the
-// memory and IceWarp repositories both speak in terms of it, and these are
-// neutral domain names — the LDAP attribute mapping lives in the ldapserver
-// layer, the IceWarp property mapping in the icewarp layer.
+// User is the domain object the bridge serves. The bridge exists only to project
+// IceWarp into Keycloak, so the domain is IceWarp: the name fields follow
+// IceWarp's a_vcard card (Firstname, Lastname, Fileas, …). The LDAP attribute
+// names Keycloak speaks (givenName, cn, sn, …) are confined to the ldapserver
+// layer; fields without a card equivalent keep a plain conceptual name.
 type User struct {
 	// Username is the unique key (the mailbox local part).
-	Username    string
-	DisplayName string // the human-readable name
-	FirstName   string
-	LastName    string
-	MiddleName  string
-	Nickname    string
-	Suffix      string // name suffix, e.g. Jr / III
-	Title       string // honorific, e.g. Herr / Dr
-	Email       string
-	Disabled    bool
+	Username   string
+	Fileas     string // "Display as" — the human-readable display name
+	Firstname  string
+	Lastname   string
+	Middlename string
+	Nickname   string
+	Suffix     string // name suffix, e.g. Jr / III
+	Title      string // honorific, e.g. Herr / Dr
+	Email      string
+	Disabled   bool
 
 	// Password is write-only: set it on Create; reads never populate it.
 	Password string

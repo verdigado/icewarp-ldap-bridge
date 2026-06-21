@@ -82,9 +82,9 @@ func (r *Repository) Update(_ context.Context, u users.User) error {
 	if !ok {
 		return users.ErrNotFound
 	}
-	existing.DisplayName = u.DisplayName
-	existing.FirstName = u.FirstName
-	existing.LastName = u.LastName
+	existing.Fileas = u.Fileas
+	existing.Firstname = u.Firstname
+	existing.Lastname = u.Lastname
 	existing.Email = u.Email
 	existing.Disabled = u.Disabled
 	r.users[key(u.Username)] = existing

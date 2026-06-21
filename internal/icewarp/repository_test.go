@@ -100,11 +100,11 @@ func newRepo(client accountAPI) *Repository {
 func TestRepositoryCreate(t *testing.T) {
 	mock := &mockClient{}
 	err := newRepo(mock).Create(context.Background(), users.User{
-		Username:    "jdoe",
-		DisplayName: "John Doe",
-		FirstName:   "John",
-		LastName:    "Doe",
-		Password:    "pw",
+		Username:  "jdoe",
+		Fileas:    "John Doe",
+		Firstname: "John",
+		Lastname:  "Doe",
+		Password:  "pw",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -158,11 +158,11 @@ func TestRepositoryGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if u.Username != "jdoe" || u.DisplayName != "Johnny D" || u.FirstName != "John" ||
-		u.LastName != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
+	if u.Username != "jdoe" || u.Fileas != "Johnny D" || u.Firstname != "John" ||
+		u.Lastname != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
 		t.Fatalf("get: unexpected user %+v", u)
 	}
-	if u.MiddleName != "Bob" || u.Nickname != "JD" || u.Suffix != "II" || u.Title != "Herr" {
+	if u.Middlename != "Bob" || u.Nickname != "JD" || u.Suffix != "II" || u.Title != "Herr" {
 		t.Fatalf("get: extra name fields not read: %+v", u)
 	}
 	if u.Password != "" {
@@ -181,8 +181,8 @@ func TestRepositoryGetDisplayNameFallsBackToUName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if u.DisplayName != "John Doe" {
-		t.Errorf("display name fallback: got %q, want u_name %q", u.DisplayName, "John Doe")
+	if u.Fileas != "John Doe" {
+		t.Errorf("display name fallback: got %q, want u_name %q", u.Fileas, "John Doe")
 	}
 }
 
@@ -210,7 +210,7 @@ func TestRepositoryListPrefix(t *testing.T) {
 	if mock.listMask != "j*" {
 		t.Errorf("namemask pushdown: got %q, want %q", mock.listMask, "j*")
 	}
-	if len(list) != 1 || list[0].Username != "jdoe" || list[0].FirstName != "John" || list[0].LastName != "Doe" {
+	if len(list) != 1 || list[0].Username != "jdoe" || list[0].Firstname != "John" || list[0].Lastname != "Doe" {
 		t.Fatalf("list: unexpected %+v", list)
 	}
 }
@@ -235,7 +235,7 @@ func TestRepositoryListFillsNamesForAllUsers(t *testing.T) {
 	}
 	// Every user must have its name filled from the card (concurrent fan-out).
 	for _, u := range list {
-		if u.FirstName != "John" || u.LastName != "Doe" || u.DisplayName != "John Doe" {
+		if u.Firstname != "John" || u.Lastname != "Doe" || u.Fileas != "John Doe" {
 			t.Errorf("user %s: names not filled: %+v", u.Username, u)
 		}
 	}
@@ -297,10 +297,10 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
-		Username:    "jdoe",
-		DisplayName: "Foo Bar", // unchanged, as Keycloak resends it
-		FirstName:   "John",
-		LastName:    "Doe3", // the only real change
+		Username:  "jdoe",
+		Fileas:    "Foo Bar", // unchanged, as Keycloak resends it
+		Firstname: "John",
+		Lastname:  "Doe3", // the only real change
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -330,9 +330,9 @@ func TestRepositoryUpdateExtraNameFields(t *testing.T) {
 
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:   "jdoe",
-		FirstName:  "John",
-		LastName:   "Doe",
-		MiddleName: "Bob",
+		Firstname:  "John",
+		Lastname:   "Doe",
+		Middlename: "Bob",
 		Nickname:   "Johnny",
 		Suffix:     "II",
 		Title:      "Herr",
@@ -358,10 +358,10 @@ func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
-		Username:    "jdoe",
-		DisplayName: "New Name",
-		FirstName:   "John",
-		LastName:    "Doe",
+		Username:  "jdoe",
+		Fileas:    "New Name",
+		Firstname: "John",
+		Lastname:  "Doe",
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -383,10 +383,10 @@ func TestRepositoryUpdateNoChange(t *testing.T) {
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
-		Username:    "jdoe",
-		DisplayName: "John Doe",
-		FirstName:   "John",
-		LastName:    "Doe",
+		Username:  "jdoe",
+		Fileas:    "John Doe",
+		Firstname: "John",
+		Lastname:  "Doe",
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
