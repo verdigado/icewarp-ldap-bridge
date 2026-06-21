@@ -24,11 +24,16 @@ Local dev stack via Docker Compose: Postgres, Keycloak, and IceWarp.
 
 ### Services
 
-| Service  | URL / Port            | Credentials         |
-| -------- | --------------------- | ------------------- |
-| Keycloak | http://localhost:8080 | admin / password    |
-| IceWarp  | http://localhost:8081 | —                   |
-| Postgres | localhost:5432        | postgres / password |
+| Service  | URL / Port            | Credentials                       |
+| -------- | --------------------- | --------------------------------- |
+| Keycloak | http://localhost:8080 | admin / password                  |
+| IceWarp  | http://localhost:8081 | —                                 |
+| Postgres | localhost:5432        | postgres / password               |
+| OpenLDAP | localhost:1389        | uid=admin,dc=icewarp,dc=local / password |
+
+OpenLDAP is seeded on first start from `docker/ldap/ldifs/` with a small org
+tree (`ou=people`, `ou=groups`) and two test users (`jdoe`, `asmith`, both with
+password `password`) using the stock LDAP schema.
 
 Keycloak stores its data in the `keycloak` database, created automatically on
 first Postgres start.
