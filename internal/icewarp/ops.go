@@ -107,12 +107,8 @@ func (c *Client) GetAccountProperties(ctx context.Context, email string, props .
 	out := make(Properties, len(res.Items))
 	for _, it := range res.Items {
 		out[it.PropName] = Property{
-			Class:   it.Value.Class,
-			Val:     it.Value.Val.Text,
-			Name:    it.Value.Name,
-			Surname: it.Value.Surname,
-			List:    it.Value.Val.Items,
-			Card:    AccountCard{fields: it.Value.Fields},
+			Val:  it.Value.Val,
+			Card: AccountCard{fields: it.Value.Fields},
 		}
 	}
 	return out, nil
@@ -170,8 +166,8 @@ func (c *Client) SetAccountPassword(ctx context.Context, email, password string,
 }
 
 // CreateAccount provisions an account in domain. props must include at least
-// u_mailbox and u_type (use StringProperty); set u_name/a_name and a password
-// (here or via SetAccountPassword) as needed.
+// u_mailbox and u_type (use StringProperty). Set the structured name afterward
+// via the a_vcard card (SetAccountCard) and a password via SetAccountPassword.
 func (c *Client) CreateAccount(ctx context.Context, domain string, props ...WriteProperty) error {
 	var res resultScalar
 	if err := c.sessionCall(ctx, "createaccount", createParams{

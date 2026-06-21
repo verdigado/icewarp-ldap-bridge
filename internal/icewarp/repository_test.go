@@ -149,8 +149,8 @@ func TestRepositoryGet(t *testing.T) {
 			"a_vcard": {Card: makeCard(
 				"firstname", "John", "lastname", "Doe", "fileas", "Johnny D",
 				"middlename", "Bob", "nickname", "JD", "suffix", "II", "title", "Herr")},
-			"u_name":            {Class: "TPropertyString", Val: "John Doe"},
-			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+			"u_name":            {Val: "John Doe"},
+			"u_accountdisabled": {Val: "0"},
 		},
 	}
 
@@ -174,7 +174,7 @@ func TestRepositoryGetDisplayNameFallsBackToUName(t *testing.T) {
 	mock := &mockClient{
 		getProps: Properties{
 			"a_vcard": {Card: makeCard("firstname", "John", "lastname", "Doe")}, // no fileas
-			"u_name":  {Class: "TPropertyString", Val: "John Doe"},
+			"u_name":  {Val: "John Doe"},
 		},
 	}
 	u, err := newRepo(mock).Get(context.Background(), "jdoe")
@@ -245,7 +245,7 @@ func TestRepositoryListExactUsesGet(t *testing.T) {
 	mock := &mockClient{
 		getProps: Properties{
 			"a_vcard": {Card: makeCard("firstname", "John", "lastname", "Doe")},
-			"u_name":  {Class: "TPropertyString", Val: "John Doe"},
+			"u_name":  {Val: "John Doe"},
 		},
 	}
 	list, err := newRepo(mock).List(context.Background(), users.Query{Username: "jdoe"})
@@ -292,7 +292,7 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 	mock := &mockClient{
 		getCard: makeCard("firstname", "John", "lastname", "Doe2", "fileas", "Foo Bar", "companyname", "Acme"),
 		getProps: Properties{
-			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+			"u_accountdisabled": {Val: "0"},
 		},
 	}
 
@@ -325,7 +325,7 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 func TestRepositoryUpdateExtraNameFields(t *testing.T) {
 	mock := &mockClient{
 		getCard:  makeCard("firstname", "John", "lastname", "Doe"),
-		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+		getProps: Properties{"u_accountdisabled": {Val: "0"}},
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
@@ -354,7 +354,7 @@ func TestRepositoryUpdateExtraNameFields(t *testing.T) {
 func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
 	mock := &mockClient{
 		getCard:  makeCard("firstname", "John", "lastname", "Doe", "fileas", "Old Name"),
-		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+		getProps: Properties{"u_accountdisabled": {Val: "0"}},
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
@@ -379,7 +379,7 @@ func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
 func TestRepositoryUpdateNoChange(t *testing.T) {
 	mock := &mockClient{
 		getCard:  makeCard("firstname", "John", "lastname", "Doe", "fileas", "John Doe"),
-		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+		getProps: Properties{"u_accountdisabled": {Val: "0"}},
 	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{

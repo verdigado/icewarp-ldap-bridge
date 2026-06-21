@@ -20,12 +20,8 @@ func (a Account) Disabled() bool { return a.State == 1 }
 // Property is a typed value read from getaccountproperties. Which fields are
 // populated depends on Class.
 type Property struct {
-	Class   string      // e.g. TPropertyString, TAccountName, TPropertyStringList, TAccountCard
-	Val     string      // TPropertyString scalar
-	Name    string      // TAccountName given name
-	Surname string      // TAccountName surname
-	List    []string    // TPropertyStringList items
-	Card    AccountCard // TAccountCard contact card
+	Val  string      // TPropertyString scalar
+	Card AccountCard // TAccountCard contact card
 }
 
 // Properties maps property name to its typed value.
@@ -49,16 +45,6 @@ type WriteProperty struct {
 // StringProperty builds a TPropertyString write item (most scalar props).
 func StringProperty(propName, val string) WriteProperty {
 	return WriteProperty{propName, propertyValue{class: "TPropertyString", val: val}}
-}
-
-// AccountNameProperty builds a TAccountName write item (a_name: given/surname).
-func AccountNameProperty(propName, given, surname string) WriteProperty {
-	return WriteProperty{propName, propertyValue{class: "TAccountName", given: given, surname: surname}}
-}
-
-// StringListProperty builds a TPropertyStringList write item.
-func StringListProperty(propName string, items ...string) WriteProperty {
-	return WriteProperty{propName, propertyValue{class: "TPropertyStringList", list: items}}
 }
 
 // cardProperty builds a TAccountCard write item that re-sends the whole card.
@@ -198,12 +184,9 @@ type accountList struct {
 
 // propertyValue marshals to the class-specific shape inside <propertyval>.
 type propertyValue struct {
-	class   string
-	val     string
-	given   string
-	surname string
-	list    []string
-	card    []cardField
+	class string
+	val   string
+	card  []cardField
 }
 
 func (p propertyValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
@@ -216,26 +199,6 @@ func (p propertyValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 	switch p.class {
 	case "TPropertyString":
 		if err := encodeText(e, "val", p.val); err != nil {
-			return err
-		}
-	case "TAccountName":
-		if err := encodeText(e, "name", p.given); err != nil {
-			return err
-		}
-		if err := encodeText(e, "surname", p.surname); err != nil {
-			return err
-		}
-	case "TPropertyStringList":
-		val := xml.StartElement{Name: xml.Name{Local: "val"}}
-		if err := e.EncodeToken(val); err != nil {
-			return err
-		}
-		for _, it := range p.list {
-			if err := encodeText(e, "item", it); err != nil {
-				return err
-			}
-		}
-		if err := e.EncodeToken(xml.EndElement{Name: val.Name}); err != nil {
 			return err
 		}
 	case "TAccountCard":
@@ -294,16 +257,8 @@ type propRespItem struct {
 }
 
 type propVal struct {
-	Class   string      `xml:"classname"`
-	Name    string      `xml:"name"`
-	Surname string      `xml:"surname"`
-	Val     valField    `xml:"val"`
-	Fields  []cardField `xml:",any"` // TAccountCard leaf fields (empty for other classes)
-}
-
-// valField holds a <val> that is either scalar text (TPropertyString) or a list
-// of <item> children (TPropertyStringList).
-type valField struct {
-	Text  string   `xml:",chardata"`
-	Items []string `xml:"item"`
+	// Class is decoded only so <classname> isn't swept into Fields by ",any".
+	Class  string      `xml:"classname"`
+	Val    string      `xml:"val"`  // TPropertyString scalar
+	Fields []cardField `xml:",any"` // TAccountCard leaf fields (empty for other classes)
 }

@@ -68,14 +68,6 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithHTTPClient overrides the default *http.Client. Use this to control
-// timeouts and transport. Per the API docs the bind path (GetAuthToken) can be
-// tarpitted for ~25-30s, so prefer setting timeouts via the request context
-// rather than a short client-wide timeout.
-func WithHTTPClient(h *http.Client) Option {
-	return func(c *Client) { c.http = h }
-}
-
 // WithLogger sets the logger. At debug level every RPC call is logged as a
 // single line (operation, HTTP status, duration). For the full request/response
 // bodies use WithIntrospection. If nil, logging is discarded.
