@@ -54,7 +54,7 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 	adminEmail := getenv("ICEWARP_ADMIN_EMAIL", "admin@"+domain)
 	adminPassword := getenv("ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!")
 
-	client := icewarp.NewClient(endpoint, adminEmail, adminPassword)
+	client := icewarp.NewClient(endpoint, adminEmail, adminPassword, icewarp.WithLogger(logger))
 	logger.Info("backend: IceWarp", "url", endpoint, "domain", domain)
 	return icewarp.NewRepository(client, domain)
 }

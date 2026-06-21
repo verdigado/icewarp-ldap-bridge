@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"sync"
 )
 
@@ -51,6 +53,7 @@ type Client struct {
 	email    string
 	password string
 	http     *http.Client
+	logger   *slog.Logger
 
 	mu  sync.Mutex
 	sid string
@@ -67,6 +70,17 @@ func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) { c.http = h }
 }
 
+// WithLogger sets the logger. At debug level every outgoing RPC request is
+// logged with its response body; <password> elements are redacted first. If
+// nil, logging is discarded.
+func WithLogger(l *slog.Logger) Option {
+	return func(c *Client) {
+		if l != nil {
+			c.logger = l
+		}
+	}
+}
+
 // NewClient returns a client for endpoint (e.g.
 // "http://icewarp:80/icewarpapi/") authenticating as email/password.
 func NewClient(endpoint, email, password string, opts ...Option) *Client {
@@ -75,6 +89,7 @@ func NewClient(endpoint, email, password string, opts ...Option) *Client {
 		email:    email,
 		password: password,
 		http:     &http.Client{},
+		logger:   slog.New(slog.DiscardHandler),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -97,16 +112,22 @@ func (c *Client) call(ctx context.Context, sid, command string, params, result a
 	}
 	req.Header.Set("Content-Type", "text/xml; charset=utf-8")
 
+	c.logger.Debug("icewarp request", "command", command, "url", c.endpoint, "body", redactPasswords(body))
+
 	resp, err := c.http.Do(req)
 	if err != nil {
+		c.logger.Debug("icewarp request failed", "command", command, "err", err)
 		return "", fmt.Errorf("icewarp: %s request: %w", command, err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
+		c.logger.Debug("icewarp read response failed", "command", command, "status", resp.StatusCode, "err", err)
 		return "", fmt.Errorf("icewarp: read %s response: %w", command, err)
 	}
+
+	c.logger.Debug("icewarp response", "command", command, "status", resp.StatusCode, "body", redactPasswords(raw))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("icewarp: %s: http %d", command, resp.StatusCode)
 	}
@@ -183,6 +204,15 @@ func (c *Client) session(ctx context.Context) (string, error) {
 func isSessionInvalid(err error) bool {
 	var ae *APIError
 	return errors.As(err, &ae) && ae.UID == "session_invalid"
+}
+
+// passwordRE matches the contents of a <password> element so debug logs don't
+// leak admin or user passwords carried in request/response bodies.
+var passwordRE = regexp.MustCompile(`(<password>)[^<]*(</password>)`)
+
+// redactPasswords returns body as a string with any <password> contents masked.
+func redactPasswords(body []byte) string {
+	return string(passwordRE.ReplaceAll(body, []byte("${1}***${2}")))
 }
 
 // buildRequest assembles the <iq><query>…</query></iq> envelope. The params
