@@ -8,9 +8,11 @@
 #   scripts/e2e-test.sh                 # run the whole suite
 #   scripts/e2e-test.sh -run TestBind   # run a single test
 #
-# Connection details default to the dev stack and can be overridden via the
-# LDAP_E2E_URL, LDAP_E2E_ADMIN_DN, LDAP_E2E_ADMIN_PASSWORD and
-# LDAP_E2E_USER_BASE_DN env vars (see test/e2e/config_test.go).
+# It covers every package's e2e tests (the LDAP suite under test/e2e and the
+# IceWarp client under internal/icewarp). Connection details default to the dev
+# stack and can be overridden via the LDAP_E2E_* env vars (see
+# test/e2e/config_test.go) and the ICEWARP_E2E_* env vars (see
+# internal/icewarp/client_e2e_test.go).
 #
 # These can also be set in the .env file (override the path with ENV_FILE).
 # Variables already present in the environment win over .env, which wins over
@@ -45,4 +47,4 @@ fi
 
 # -count=1 disables the test cache: e2e tests depend on external server state,
 # so a cached PASS would be misleading.
-exec go test -tags e2e -count=1 -v "$@" ./test/e2e/...
+exec go test -tags e2e -count=1 -v "$@" ./...
