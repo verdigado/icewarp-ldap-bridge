@@ -1,19 +1,22 @@
-// Package ldapserver adapts the gldap protocol server onto a
-// directory.Directory backend, translating LDAP requests into backend calls
-// and backend errors into LDAP result codes.
+// Package ldapserver adapts the gldap protocol server onto a users.Repository.
+// It owns all LDAP concerns — DNs, object classes, filters, scopes, the Root
+// DSE — translating requests into repository calls and users into LDAP entries
+// via Schema.
 package ldapserver
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/jimlambrt/gldap"
-	"github.com/verdigado/icewarp-ldap-bridge/internal/directory"
+	"github.com/verdigado/icewarp-ldap-bridge/internal/users"
 )
 
 // rootDSE is the capability advertisement returned for a Root DSE query. It
-// lists the controls the server actually honors — notably paged results, which
-// Keycloak probes for before deciding whether to page.
+// lists the controls the server honors — notably paged results, which Keycloak
+// probes for before deciding whether to page.
 var rootDSE = map[string][]string{
 	"objectClass":          {"top"},
 	"supportedLDAPVersion": {"3"},
@@ -21,19 +24,20 @@ var rootDSE = map[string][]string{
 	"vendorName":           {"IceWarp LDAP Bridge"},
 }
 
-// Server is a gldap-based LDAP server backed by a directory.Directory.
+// Server is a gldap-based LDAP server backed by a users.Repository.
 type Server struct {
-	dir    directory.Directory
+	repo   users.Repository
+	schema Schema
 	server *gldap.Server
 
 	mu     sync.Mutex
 	authed map[int]struct{} // connection IDs that completed a successful bind
 }
 
-// New builds a Server over dir. Extra gldap options (logging, TLS, timeouts)
-// are forwarded to the underlying gldap.Server.
-func New(dir directory.Directory, opts ...gldap.Option) (*Server, error) {
-	s := &Server{dir: dir, authed: make(map[int]struct{})}
+// New builds a Server presenting repo under schema. Extra gldap options
+// (logging, TLS, timeouts) are forwarded to the underlying gldap.Server.
+func New(repo users.Repository, schema Schema, opts ...gldap.Option) (*Server, error) {
+	s := &Server{repo: repo, schema: schema, authed: make(map[int]struct{})}
 
 	gs, err := gldap.NewServer(opts...)
 	if err != nil {
@@ -95,8 +99,12 @@ func (s *Server) bind(w *gldap.ResponseWriter, r *gldap.Request) {
 	if err != nil {
 		return
 	}
-	if err := s.dir.Bind(m.UserName, string(m.Password)); err != nil {
-		return // leave the InvalidCredentials code
+	username, ok := s.schema.usernameFromDN(m.UserName)
+	if !ok {
+		return
+	}
+	if err := s.repo.Authenticate(context.Background(), username, string(m.Password)); err != nil {
+		return
 	}
 	s.markAuthed(r.ConnectionID())
 	resp.SetResultCode(gldap.ResultSuccess)
@@ -112,26 +120,31 @@ func (s *Server) search(w *gldap.ResponseWriter, r *gldap.Request) {
 		return
 	}
 
-	// The Root DSE (empty base, base scope) advertises server capabilities and
-	// is readable without authentication — clients query it on connect.
-	if m.BaseDN == "" && directory.Scope(m.Scope) == directory.ScopeBaseObject {
+	// Root DSE (empty base, base scope) is public capability info.
+	if m.BaseDN == "" && int64(m.Scope) == scopeBaseObject {
 		_ = w.Write(r.NewSearchResponseEntry("", gldap.WithAttributes(rootDSE)))
 		resp.SetResultCode(gldap.ResultSuccess)
 		return
 	}
-
 	if !s.isAuthed(r.ConnectionID()) {
 		resp.SetResultCode(gldap.ResultInsufficientAccessRights)
 		return
 	}
 
-	entries, err := s.dir.Search(m.BaseDN, directory.Scope(m.Scope), m.Filter)
+	list, err := s.repo.List(context.Background(), queryFromFilter(m.Filter))
 	if err != nil {
 		resp.SetResultCode(resultCode(err))
 		return
 	}
-	for _, e := range entries {
-		_ = w.Write(r.NewSearchResponseEntry(e.DN, gldap.WithAttributes(e.Attributes)))
+
+	base := normalizeDN(m.BaseDN)
+	for _, u := range list {
+		attrs := s.schema.attrs(u)
+		dn := s.schema.userDN(u.Username)
+		if !inScope(normalizeDN(dn), base, int64(m.Scope)) || !matchFilter(m.Filter, attrs) {
+			continue
+		}
+		_ = w.Write(r.NewSearchResponseEntry(dn, gldap.WithAttributes(attrs)))
 	}
 	resp.SetResultCode(gldap.ResultSuccess)
 }
@@ -151,12 +164,17 @@ func (s *Server) add(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
+	username, ok := s.schema.usernameFromDN(m.DN)
+	if !ok {
+		resp.SetResultCode(gldap.ResultUnwillingToPerform)
+		return
+	}
 
 	attrs := make(map[string][]string, len(m.Attributes))
 	for _, a := range m.Attributes {
 		attrs[a.Type] = a.Vals
 	}
-	if err := s.dir.Add(directory.Entry{DN: m.DN, Attributes: attrs}); err != nil {
+	if err := s.repo.Create(context.Background(), userFromAttrs(username, attrs)); err != nil {
 		resp.SetResultCode(resultCode(err))
 		return
 	}
@@ -175,22 +193,51 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
-
-	mods := make([]directory.Modification, 0, len(m.Changes))
-	for _, c := range m.Changes {
-		vals := make([]string, len(c.Modification.Vals))
-		for i, v := range c.Modification.Vals {
-			vals[i] = unwrapBERString(v)
-		}
-		mods = append(mods, directory.Modification{
-			Op:     modOp(c.Operation),
-			Attr:   c.Modification.Type,
-			Values: vals,
-		})
+	username, ok := s.schema.usernameFromDN(m.DN)
+	if !ok {
+		resp.SetResultCode(gldap.ResultNoSuchObject)
+		return
 	}
-	if err := s.dir.Modify(m.DN, mods); err != nil {
+
+	ctx := context.Background()
+	u, err := s.repo.Get(ctx, username)
+	if err != nil {
 		resp.SetResultCode(resultCode(err))
 		return
+	}
+
+	// Apply the changes to the user, splitting out the password (a separate op).
+	var newPassword *string
+	profileChanged := false
+	for _, c := range m.Changes {
+		val := first(unwrapVals(c.Modification.Vals))
+		switch strings.ToLower(c.Modification.Type) {
+		case "userpassword":
+			if c.Operation != gldap.DeleteAttribute {
+				newPassword = &val
+			}
+		case "cn":
+			u.DisplayName, profileChanged = val, true
+		case "givenname":
+			u.GivenName, profileChanged = val, true
+		case "sn":
+			u.Surname, profileChanged = val, true
+		case "mail":
+			u.Email, profileChanged = val, true
+		}
+	}
+
+	if profileChanged {
+		if err := s.repo.Update(ctx, u); err != nil {
+			resp.SetResultCode(resultCode(err))
+			return
+		}
+	}
+	if newPassword != nil {
+		if err := s.repo.SetPassword(ctx, username, *newPassword); err != nil {
+			resp.SetResultCode(resultCode(err))
+			return
+		}
 	}
 	resp.SetResultCode(gldap.ResultSuccess)
 }
@@ -210,7 +257,12 @@ func (s *Server) delete(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
-	if err := s.dir.Delete(m.DN); err != nil {
+	username, ok := s.schema.usernameFromDN(m.DN)
+	if !ok {
+		resp.SetResultCode(gldap.ResultNoSuchObject)
+		return
+	}
+	if err := s.repo.Delete(context.Background(), username); err != nil {
 		resp.SetResultCode(resultCode(err))
 		return
 	}
@@ -221,21 +273,27 @@ func (s *Server) delete(w *gldap.ResponseWriter, r *gldap.Request) {
 
 func resultCode(err error) int {
 	switch {
-	case errors.Is(err, directory.ErrInvalidCredentials):
+	case errors.Is(err, users.ErrInvalidCredentials):
 		return gldap.ResultInvalidCredentials
-	case errors.Is(err, directory.ErrNoSuchObject):
+	case errors.Is(err, users.ErrNotFound):
 		return gldap.ResultNoSuchObject
-	case errors.Is(err, directory.ErrEntryExists):
+	case errors.Is(err, users.ErrAlreadyExists):
 		return gldap.ResultEntryAlreadyExists
 	default:
 		return gldap.ResultOperationsError
 	}
 }
 
-// unwrapBERString works around a gldap v0.1.14 bug: ModifyMessage values arrive
-// still wrapped in their BER octet-string TLV (tag 0x04, a length, then the
-// bytes) rather than decoded. It peels that wrapper off when present and
-// returns anything else unchanged.
+// unwrapVals works around a gldap v0.1.14 bug: ModifyMessage values arrive still
+// wrapped in their BER octet-string TLV rather than decoded.
+func unwrapVals(vals []string) []string {
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = unwrapBERString(v)
+	}
+	return out
+}
+
 func unwrapBERString(v string) string {
 	b := []byte(v)
 	if len(b) < 2 || b[0] != 0x04 { // 0x04 == ASN.1 OCTET STRING tag
@@ -255,18 +313,7 @@ func unwrapBERString(v string) string {
 		rest = rest[n:]
 	}
 	if length != len(rest) {
-		return v // not the simple single-value TLV we expect; leave it alone
+		return v
 	}
 	return string(rest)
-}
-
-func modOp(op int64) directory.ModOp {
-	switch op {
-	case gldap.DeleteAttribute:
-		return directory.ModDelete
-	case gldap.ReplaceAttribute:
-		return directory.ModReplace
-	default:
-		return directory.ModAdd
-	}
 }

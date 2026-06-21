@@ -58,19 +58,20 @@ func TestUserCRUD(t *testing.T) {
 	}
 
 	// Read: look the entry up by uid under the base DN and verify an attribute.
-	if mail := readMail(t, conn, baseDN, uid); mail != "e2e-crud@icewarp.local" {
+	if mail := readAttr(t, conn, baseDN, uid, "mail"); mail != "e2e-crud@icewarp.local" {
 		t.Fatalf("read after create: got mail %q, want %q", mail, "e2e-crud@icewarp.local")
 	}
 
-	// Update: replace the mail attribute.
-	const newMail = "e2e-crud-updated@icewarp.local"
+	// Update: replace the display name (cn). mail is identity-bound on some
+	// backends, so cn is the portable attribute to modify.
+	const newCN = "E2E Renamed"
 	mod := ldap.NewModifyRequest(dn, nil)
-	mod.Replace("mail", []string{newMail})
+	mod.Replace("cn", []string{newCN})
 	if err := conn.Modify(mod); err != nil {
 		t.Fatalf("update %s: %v", dn, err)
 	}
-	if mail := readMail(t, conn, baseDN, uid); mail != newMail {
-		t.Fatalf("read after update: got mail %q, want %q", mail, newMail)
+	if cn := readAttr(t, conn, baseDN, uid, "cn"); cn != newCN {
+		t.Fatalf("read after update: got cn %q, want %q", cn, newCN)
 	}
 
 	// Delete.
@@ -87,9 +88,9 @@ func TestUserCRUD(t *testing.T) {
 	}
 }
 
-// readMail searches for the entry by uid under baseDN and returns its mail
+// readAttr searches for the entry by uid under baseDN and returns the named
 // attribute, failing the test if exactly one entry isn't found.
-func readMail(t *testing.T, conn *ldap.Conn, baseDN, uid string) string {
+func readAttr(t *testing.T, conn *ldap.Conn, baseDN, uid, attr string) string {
 	t.Helper()
 
 	res, err := conn.Search(searchByUID(baseDN, uid))
@@ -99,7 +100,7 @@ func readMail(t *testing.T, conn *ldap.Conn, baseDN, uid string) string {
 	if len(res.Entries) != 1 {
 		t.Fatalf("search uid=%s: got %d entries, want 1", uid, len(res.Entries))
 	}
-	return res.Entries[0].GetAttributeValue("mail")
+	return res.Entries[0].GetAttributeValue(attr)
 }
 
 func searchByUID(baseDN, uid string) *ldap.SearchRequest {
@@ -107,7 +108,7 @@ func searchByUID(baseDN, uid string) *ldap.SearchRequest {
 		baseDN,
 		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
 		fmt.Sprintf("(uid=%s)", ldap.EscapeFilter(uid)),
-		[]string{"mail"},
+		[]string{"mail", "cn"},
 		nil,
 	)
 }
