@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/verdigado/icewarp-ldap-bridge/internal/users"
@@ -98,22 +99,50 @@ func (r *Repository) List(ctx context.Context, q users.Query) ([]users.User, err
 		if a.AccountType != 0 { // users only
 			continue
 		}
-		username := localPart(a.Email)
-		u := users.User{
-			Username:    username,
+		out = append(out, users.User{
+			Username:    localPart(a.Email),
 			DisplayName: a.Name, // u_name; overridden by the card's fileas below
 			Email:       a.Email,
 			Disabled:    a.Disabled(),
+		})
+	}
+
+	// The list response omits the structured name, so it must be read from each
+	// account's a_vcard card — one call per user (an N+1). "Sync all users"
+	// needs these names, so we can't skip them; fetch the cards concurrently
+	// (bounded) instead to keep a large sync from serializing N round-trips.
+	r.fillNames(ctx, out)
+	return out, nil
+}
+
+// listCardConcurrency bounds how many per-user card reads run at once in List.
+const listCardConcurrency = 8
+
+// fillNames populates GivenName/Surname/DisplayName on each user from its
+// a_vcard card, concurrently. A per-user read error leaves that user's name
+// fields empty (same lenient behaviour as a single failed lookup).
+func (r *Repository) fillNames(ctx context.Context, list []users.User) {
+	sem := make(chan struct{}, listCardConcurrency)
+	var wg sync.WaitGroup
+	for i := range list {
+		if ctx.Err() != nil {
+			break
 		}
-		// The list omits the structured name; read it from the per-user card.
-		if card, err := r.client.GetAccountCard(ctx, a.Email); err == nil {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(u *users.User) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			card, err := r.client.GetAccountCard(ctx, u.Email)
+			if err != nil {
+				return
+			}
 			u.GivenName = card.Get(cardFirstName)
 			u.Surname = card.Get(cardLastName)
-			u.DisplayName = cardDisplayName(card, a.Name)
-		}
-		out = append(out, u)
+			u.DisplayName = cardDisplayName(card, u.DisplayName)
+		}(&list[i])
 	}
-	return out, nil
+	wg.Wait()
 }
 
 func (r *Repository) Create(ctx context.Context, u users.User) error {

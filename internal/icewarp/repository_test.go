@@ -208,6 +208,32 @@ func TestRepositoryListPrefix(t *testing.T) {
 	}
 }
 
+func TestRepositoryListFillsNamesForAllUsers(t *testing.T) {
+	mock := &mockClient{
+		listAccounts: []Account{
+			{Name: "A", Email: "a@icewarp.local", AccountType: 0},
+			{Name: "B", Email: "b@icewarp.local", AccountType: 0},
+			{Name: "C", Email: "c@icewarp.local", AccountType: 0},
+		},
+		listTotal: 3,
+		getCard:   makeCard("firstname", "John", "lastname", "Doe", "fileas", "John Doe"),
+	}
+
+	list, err := newRepo(mock).List(context.Background(), users.Query{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("got %d users, want 3", len(list))
+	}
+	// Every user must have its name filled from the card (concurrent fan-out).
+	for _, u := range list {
+		if u.GivenName != "John" || u.Surname != "Doe" || u.DisplayName != "John Doe" {
+			t.Errorf("user %s: names not filled: %+v", u.Username, u)
+		}
+	}
+}
+
 func TestRepositoryListExactUsesGet(t *testing.T) {
 	mock := &mockClient{
 		getCard:  makeCard("firstname", "John", "lastname", "Doe"),
