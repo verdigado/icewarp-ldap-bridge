@@ -1,28 +1,15 @@
 #!/usr/bin/env bash
 # Start the LDAP bridge with configuration loaded from the environment / .env.
 #
-# The bridge reads all of its configuration from environment variables (see
-# cmd/ldap-bridge/main.go). This wrapper loads them from a .env file (without
-# clobbering variables already set in the environment), prints the effective
-# non-secret config, then execs the bridge, forwarding any extra CLI flags:
+# The bridge reads all of its configuration from environment variables and
+# flags; run `go run ./cmd/ldap-bridge --help` for the authoritative reference.
+# This wrapper just loads a .env file (without clobbering variables already set
+# in the environment), prints the effective non-secret config, then execs the
+# bridge, forwarding any extra CLI flags:
 #
 #   scripts/run-bridge.sh                        # run against IceWarp
 #   scripts/run-bridge.sh --use-in-memory-dummy  # run the in-memory backend
 #   scripts/run-bridge.sh --addr 127.0.0.1:3389  # override the listen address
-#
-# Recognized environment variables (all optional; defaults are applied in-code):
-#
-#   LOG_LEVEL              debug | info | warn | error           (default: info)
-#   LDAP_USER_BASE_DN      base DN users are exposed under
-#                          (default: ou=people,dc=icewarp,dc=local)
-#   ICEWARP_URL            admin RPC endpoint
-#                          (default: http://icewarp:80/icewarpapi/)
-#   ICEWARP_DOMAIN         mail domain               (default: icewarp.local)
-#   ICEWARP_ADMIN_EMAIL    service account          (default: admin@$ICEWARP_DOMAIN)
-#   ICEWARP_ADMIN_PASSWORD service account password  (default: dev password)
-#   INTROSPECT_ICEWARP     unset/empty = off; "1"/"true"/"yes"/"on" dumps raw RPC
-#                          bodies to ./icewarp-introspect; any other value is the
-#                          target directory.
 #
 # Variables already set in the environment win over .env, which wins over the
 # in-code defaults. Override the env file path with ENV_FILE.

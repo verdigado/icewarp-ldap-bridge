@@ -4,6 +4,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -14,15 +15,30 @@ import (
 	"github.com/verdigado/icewarp-ldap-bridge/internal/users/memory"
 )
 
+// envVars documents every environment variable the bridge reads. It is the
+// single source for both the runtime defaults (via env) and the --help text
+// (via usage). ICEWARP_ADMIN_EMAIL has no static default — it derives from
+// ICEWARP_DOMAIN in buildRepository — and INTROSPECT_ICEWARP is off when empty.
+var envVars = []struct{ name, def, desc string }{
+	{"ICEWARP_URL", "http://icewarp:80/icewarpapi/", "IceWarp admin RPC endpoint"},
+	{"ICEWARP_DOMAIN", "icewarp.local", "mail domain"},
+	{"ICEWARP_ADMIN_EMAIL", "", "service account, must be an IceWarp admin (default: admin@$ICEWARP_DOMAIN)"},
+	{"ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!", "service account password"},
+	{"LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local", "DN users are exposed under"},
+	{"LOG_LEVEL", "info", "log level: debug | info | warn | error"},
+	{"INTROSPECT_ICEWARP", "", "dir (or a truthy value) to dump raw IceWarp RPC bodies; off when empty"},
+}
+
 func main() {
 	addr := flag.String("addr", ":3389", "address to listen on")
 	useMemory := flag.Bool("use-in-memory-dummy", false, "use the in-memory dummy backend instead of IceWarp")
+	flag.Usage = usage
 	flag.Parse()
 
-	logger := newLogger(getenv("LOG_LEVEL", "info"))
+	logger := newLogger(env("LOG_LEVEL"))
 
 	schema := ldapserver.Schema{
-		BaseUserDN: getenv("LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local"),
+		BaseUserDN: env("LDAP_USER_BASE_DN"),
 	}
 
 	srv, err := ldapserver.New(buildRepository(*useMemory, logger), schema, logger)
@@ -49,10 +65,13 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 		return repo
 	}
 
-	endpoint := getenv("ICEWARP_URL", "http://icewarp:80/icewarpapi/")
-	domain := getenv("ICEWARP_DOMAIN", "icewarp.local")
-	adminEmail := getenv("ICEWARP_ADMIN_EMAIL", "admin@"+domain)
-	adminPassword := getenv("ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!")
+	endpoint := env("ICEWARP_URL")
+	domain := env("ICEWARP_DOMAIN")
+	adminEmail := env("ICEWARP_ADMIN_EMAIL")
+	if adminEmail == "" {
+		adminEmail = "admin@" + domain
+	}
+	adminPassword := env("ICEWARP_ADMIN_PASSWORD")
 
 	opts := []icewarp.Option{icewarp.WithLogger(logger)}
 	if dir := introspectDir(); dir != "" {
@@ -106,9 +125,32 @@ func introspectDir() string {
 	}
 }
 
-func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
+// env returns the value of an environment variable, falling back to its
+// documented default in envVars.
+func env(name string) string {
+	if v := os.Getenv(name); v != "" {
 		return v
 	}
-	return fallback
+	for _, e := range envVars {
+		if e.name == name {
+			return e.def
+		}
+	}
+	return ""
+}
+
+// usage prints the flag and environment-variable reference (the binary is the
+// authoritative source for its own config — see envVars).
+func usage() {
+	out := flag.CommandLine.Output()
+	fmt.Fprint(out, "ldap-bridge — LDAP front-end for IceWarp accounts (e.g. Keycloak User Federation).\n\n")
+	fmt.Fprint(out, "Usage:\n  ldap-bridge [flags]\n\nFlags:\n")
+	flag.PrintDefaults()
+	fmt.Fprint(out, "\nEnvironment (IceWarp backend; defaults target the dev stack):\n")
+	for _, e := range envVars {
+		fmt.Fprintf(out, "  %-23s %s\n", e.name, e.desc)
+		if e.def != "" {
+			fmt.Fprintf(out, "  %-23s (default: %s)\n", "", e.def)
+		}
+	}
 }

@@ -21,6 +21,9 @@ go run ./cmd/ldap-bridge -addr :3391   # custom listen address
 `scripts/run-bridge.sh` wraps this: it loads `.env`, prints the effective
 (non-secret) config, and starts the bridge.
 
+`ldap-bridge --help` is the authoritative reference for the flags and
+environment variables; the table below mirrors it for convenience.
+
 ### Configuration
 
 The IceWarp backend is configured via environment variables (defaults target the
