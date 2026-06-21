@@ -250,6 +250,14 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 			u.GivenName, profileChanged = val, true
 		case "sn":
 			u.Surname, profileChanged = val, true
+		case "initials":
+			u.MiddleName, profileChanged = val, true
+		case "displayname":
+			u.Nickname, profileChanged = val, true
+		case "generationqualifier":
+			u.Suffix, profileChanged = val, true
+		case "personaltitle":
+			u.Title, profileChanged = val, true
 		case "mail":
 			// Changing the IceWarp primary address is an account rename: it
 			// changes the uid/DN and the entryUUID, breaking Keycloak's

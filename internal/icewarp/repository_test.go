@@ -146,7 +146,9 @@ func TestRepositoryGet(t *testing.T) {
 	// call; fileas ("Display as") is the display name, falling back to u_name.
 	mock := &mockClient{
 		getProps: Properties{
-			"a_vcard":           {Card: makeCard("firstname", "John", "lastname", "Doe", "fileas", "Johnny D")},
+			"a_vcard": {Card: makeCard(
+				"firstname", "John", "lastname", "Doe", "fileas", "Johnny D",
+				"middlename", "Bob", "nickname", "JD", "suffix", "II", "title", "Herr")},
 			"u_name":            {Class: "TPropertyString", Val: "John Doe"},
 			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
 		},
@@ -159,6 +161,9 @@ func TestRepositoryGet(t *testing.T) {
 	if u.Username != "jdoe" || u.DisplayName != "Johnny D" || u.GivenName != "John" ||
 		u.Surname != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
 		t.Fatalf("get: unexpected user %+v", u)
+	}
+	if u.MiddleName != "Bob" || u.Nickname != "JD" || u.Suffix != "II" || u.Title != "Herr" {
+		t.Fatalf("get: extra name fields not read: %+v", u)
 	}
 	if u.Password != "" {
 		t.Error("get must not return a password")
@@ -281,10 +286,11 @@ func TestRepositoryAuthenticate(t *testing.T) {
 
 // TestRepositoryUpdateSurnameOnly is the regression for the Keycloak lastName
 // edit: only the surname changes. The card is read-modify-written, so the new
-// surname sticks and unmanaged card fields (here the nickname) are preserved.
+// surname sticks and card fields the bridge doesn't manage (here companyname)
+// are preserved.
 func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 	mock := &mockClient{
-		getCard: makeCard("firstname", "John", "lastname", "Doe2", "fileas", "Foo Bar", "nickname", "Johnny"),
+		getCard: makeCard("firstname", "John", "lastname", "Doe2", "fileas", "Foo Bar", "companyname", "Acme"),
 		getProps: Properties{
 			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
 		},
@@ -309,8 +315,37 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 	if got := mock.setCard.Get("firstname"); got != "John" {
 		t.Errorf("firstname clobbered: got %q, want John", got)
 	}
-	if got := mock.setCard.Get("nickname"); got != "Johnny" {
-		t.Errorf("unmanaged field dropped: nickname=%q, want Johnny", got)
+	if got := mock.setCard.Get("companyname"); got != "Acme" {
+		t.Errorf("unmanaged field dropped: companyname=%q, want Acme", got)
+	}
+}
+
+// TestRepositoryUpdateExtraNameFields covers the optional name parts
+// (middlename/nickname/suffix/title) being written to the card.
+func TestRepositoryUpdateExtraNameFields(t *testing.T) {
+	mock := &mockClient{
+		getCard:  makeCard("firstname", "John", "lastname", "Doe"),
+		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+	}
+
+	err := newRepo(mock).Update(context.Background(), users.User{
+		Username:   "jdoe",
+		GivenName:  "John",
+		Surname:    "Doe",
+		MiddleName: "Bob",
+		Nickname:   "Johnny",
+		Suffix:     "II",
+		Title:      "Herr",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	for _, tc := range []struct{ field, want string }{
+		{"middlename", "Bob"}, {"nickname", "Johnny"}, {"suffix", "II"}, {"title", "Herr"},
+	} {
+		if got := mock.setCard.Get(tc.field); got != tc.want {
+			t.Errorf("card %s: got %q, want %q", tc.field, got, tc.want)
+		}
 	}
 }
 

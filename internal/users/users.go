@@ -23,10 +23,14 @@ var (
 type User struct {
 	// Username is the unique key (LDAP uid / IceWarp mailbox local part).
 	Username string
-	// DisplayName is the human-readable name (LDAP cn / IceWarp u_name).
+	// DisplayName is the human-readable name (LDAP cn / IceWarp card fileas).
 	DisplayName string
-	GivenName   string // LDAP givenName / IceWarp a_name given
-	Surname     string // LDAP sn / IceWarp a_name surname
+	GivenName   string // LDAP givenName / IceWarp card firstname
+	Surname     string // LDAP sn / IceWarp card lastname
+	MiddleName  string // LDAP initials / IceWarp card middlename
+	Nickname    string // LDAP displayName / IceWarp card nickname
+	Suffix      string // LDAP generationQualifier / IceWarp card suffix
+	Title       string // LDAP personalTitle / IceWarp card title (honorific)
 	Email       string // LDAP mail
 	Disabled    bool
 

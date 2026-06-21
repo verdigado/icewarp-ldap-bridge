@@ -107,6 +107,9 @@ func TestClientE2E(t *testing.T) {
 	card.Set("lastname", "Renamed")
 	card.Set("fileas", "E2E Renamed Display")
 	card.Set("nickname", "e2enick")
+	card.Set("middlename", "Mid")
+	card.Set("suffix", "Jr")
+	card.Set("title", "Dr")
 	if err := client.SetAccountCard(withTimeout(t, 30*time.Second), email, card); err != nil {
 		t.Fatalf("set card: %v", err)
 	}
@@ -120,6 +123,9 @@ func TestClientE2E(t *testing.T) {
 		{"lastname", "Renamed"},
 		{"fileas", "E2E Renamed Display"},
 		{"nickname", "e2enick"},
+		{"middlename", "Mid"},
+		{"suffix", "Jr"},
+		{"title", "Dr"},
 	} {
 		if got := card.Get(tc.field); got != tc.want {
 			t.Errorf("card %s after write: got %q, want %q", tc.field, got, tc.want)

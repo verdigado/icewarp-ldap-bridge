@@ -102,5 +102,28 @@ delete — all the core operations above. Three gaps to be aware of:
   users"** instead. (Faking a value is worse: `modifyTimestamp = now` would make
   every sync think all users changed.)
 
+## Attributes the bridge exposes
+
+Each entry carries these LDAP attributes (lower-cased on the wire). The name
+parts come from the IceWarp `a_vcard` card and are read/write — configure a
+Keycloak *User Attribute LDAP mapper* for whichever you want; the rest are
+ignored. Optional attributes are only present when the source field is non-empty.
+
+| LDAP attribute        | IceWarp source                | notes                                   |
+| --------------------- | ----------------------------- | --------------------------------------- |
+| `uid`                 | mailbox local part            | username; the RDN                       |
+| `cn`                  | card `fileas` (→ `u_name`)    | display name; mandatory                  |
+| `givenName`           | card `firstname`              | first name                              |
+| `sn`                  | card `lastname`               | last name                               |
+| `initials`            | card `middlename`             | middle name (optional)                  |
+| `displayName`         | card `nickname`               | nickname (optional)                     |
+| `generationQualifier` | card `suffix`                 | name suffix, e.g. Jr/III (optional)     |
+| `personalTitle`       | card `title`                  | honorific, e.g. Herr/Dr (optional)      |
+| `mail`                | primary address               | rejected on modify (rename unsupported) |
+| `entryUUID`           | derived from username         | stable federation link                  |
+
+The standard LDAP attribute names are a convention, not enforced — rename them in
+`ldapserver` if your Keycloak mappers expect different ones.
+
 The e2e suite in `test/e2e/` exercises the core operations against both a real
 OpenLDAP and the bridge; see `ldap_keycloak_test.go`.

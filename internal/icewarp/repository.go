@@ -118,9 +118,9 @@ func (r *Repository) List(ctx context.Context, q users.Query) ([]users.User, err
 // listCardConcurrency bounds how many per-user card reads run at once in List.
 const listCardConcurrency = 8
 
-// fillNames populates GivenName/Surname/DisplayName on each user from its
-// a_vcard card, concurrently. A per-user read error leaves that user's name
-// fields empty (same lenient behaviour as a single failed lookup).
+// fillNames populates the structured-name fields on each user from its a_vcard
+// card, concurrently. A per-user read error leaves that user's name fields
+// empty (same lenient behaviour as a single failed lookup).
 func (r *Repository) fillNames(ctx context.Context, list []users.User) {
 	sem := make(chan struct{}, listCardConcurrency)
 	var wg sync.WaitGroup
@@ -137,8 +137,7 @@ func (r *Repository) fillNames(ctx context.Context, list []users.User) {
 			if err != nil {
 				return
 			}
-			u.GivenName = card.Get(cardFirstName)
-			u.Surname = card.Get(cardLastName)
+			cardToUser(u, card)
 			u.DisplayName = cardDisplayName(card, u.DisplayName)
 		}(&list[i])
 	}
@@ -161,16 +160,18 @@ func (r *Repository) Create(ctx context.Context, u users.User) error {
 	}
 	// The structured name lives in the a_vcard card; set it after the account
 	// exists (read-modify-write so we don't clobber server-initialised fields).
-	if u.GivenName != "" || u.Surname != "" || u.DisplayName != "" {
+	if hasCardName(u) {
 		card, err := r.client.GetAccountCard(ctx, r.email(u.Username))
 		if err != nil {
 			return mapRepoError(err)
 		}
-		card.Set(cardFirstName, u.GivenName)
-		card.Set(cardLastName, u.Surname)
-		if u.DisplayName != "" {
-			card.Set(cardFileAs, u.DisplayName)
-		}
+		setIfNonEmpty(&card, cardFirstName, u.GivenName)
+		setIfNonEmpty(&card, cardLastName, u.Surname)
+		setIfNonEmpty(&card, cardMiddleName, u.MiddleName)
+		setIfNonEmpty(&card, cardNickname, u.Nickname)
+		setIfNonEmpty(&card, cardSuffix, u.Suffix)
+		setIfNonEmpty(&card, cardTitle, u.Title)
+		setIfNonEmpty(&card, cardFileAs, u.DisplayName)
 		if err := r.client.SetAccountCard(ctx, r.email(u.Username), card); err != nil {
 			return mapRepoError(err)
 		}
@@ -202,17 +203,22 @@ func (r *Repository) Update(ctx context.Context, u users.User) error {
 		return mapRepoError(err)
 	}
 	cardChanged := false
-	if u.GivenName != card.Get(cardFirstName) {
-		card.Set(cardFirstName, u.GivenName)
-		cardChanged = true
+	set := func(key, val string) {
+		if val != card.Get(key) {
+			card.Set(key, val)
+			cardChanged = true
+		}
 	}
-	if u.Surname != card.Get(cardLastName) {
-		card.Set(cardLastName, u.Surname)
-		cardChanged = true
-	}
-	if u.DisplayName != "" && u.DisplayName != card.Get(cardFileAs) {
-		card.Set(cardFileAs, u.DisplayName)
-		cardChanged = true
+	set(cardFirstName, u.GivenName)
+	set(cardLastName, u.Surname)
+	set(cardMiddleName, u.MiddleName)
+	set(cardNickname, u.Nickname)
+	set(cardSuffix, u.Suffix)
+	set(cardTitle, u.Title)
+	// fileas is only written when non-empty so it isn't blanked when the caller
+	// doesn't carry a display name.
+	if u.DisplayName != "" {
+		set(cardFileAs, u.DisplayName)
 	}
 	if cardChanged {
 		if err := r.client.SetAccountCard(ctx, email, card); err != nil {
@@ -266,14 +272,14 @@ func (r *Repository) fetch(ctx context.Context, username string) (users.User, er
 		return users.User{}, mapRepoError(err)
 	}
 	card := props["a_vcard"].Card
-	return users.User{
+	u := users.User{
 		Username:    username,
 		DisplayName: cardDisplayName(card, props["u_name"].Val),
-		GivenName:   card.Get(cardFirstName),
-		Surname:     card.Get(cardLastName),
 		Email:       email,
 		Disabled:    props["u_accountdisabled"].Val == "1",
-	}, nil
+	}
+	cardToUser(&u, card)
+	return u, nil
 }
 
 func (r *Repository) listAll(ctx context.Context, mask string) ([]Account, error) {
@@ -298,12 +304,43 @@ func localPart(email string) string {
 }
 
 // a_vcard (TAccountCard) field names the bridge maps onto LDAP attributes:
-// firstname -> givenName, lastname -> sn, fileas ("Display as") -> cn.
+// firstname -> givenName, lastname -> sn, middlename -> initials,
+// nickname -> displayName, suffix -> generationQualifier,
+// title -> personalTitle, fileas ("Display as") -> cn.
 const (
-	cardFirstName = "firstname"
-	cardLastName  = "lastname"
-	cardFileAs    = "fileas"
+	cardFirstName  = "firstname"
+	cardLastName   = "lastname"
+	cardMiddleName = "middlename"
+	cardNickname   = "nickname"
+	cardSuffix     = "suffix"
+	cardTitle      = "title"
+	cardFileAs     = "fileas"
 )
+
+// cardToUser copies the card's structured-name fields onto u. DisplayName is
+// handled separately by the caller (fileas, with a fallback).
+func cardToUser(u *users.User, card AccountCard) {
+	u.GivenName = card.Get(cardFirstName)
+	u.Surname = card.Get(cardLastName)
+	u.MiddleName = card.Get(cardMiddleName)
+	u.Nickname = card.Get(cardNickname)
+	u.Suffix = card.Get(cardSuffix)
+	u.Title = card.Get(cardTitle)
+}
+
+// hasCardName reports whether u carries any name field that lives in the card.
+func hasCardName(u users.User) bool {
+	return u.GivenName != "" || u.Surname != "" || u.MiddleName != "" ||
+		u.Nickname != "" || u.Suffix != "" || u.Title != "" || u.DisplayName != ""
+}
+
+// setIfNonEmpty sets a card field only when val is non-empty, so a create never
+// blanks a server-initialised field the caller didn't provide.
+func setIfNonEmpty(card *AccountCard, key, val string) {
+	if val != "" {
+		card.Set(key, val)
+	}
+}
 
 // cardDisplayName picks the account's display name: the card's "Display as"
 // (fileas) field, falling back to u_name when it is empty.
