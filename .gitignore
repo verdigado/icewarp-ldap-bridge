@@ -8,3 +8,6 @@
 /.icewarp-ref/*
 !/.icewarp-ref/README.md
 keycloak
+
+# Default folder for INTROSPECT_ICEWARP raw RPC body dumps (local debugging).
+/icewarp-introspect/

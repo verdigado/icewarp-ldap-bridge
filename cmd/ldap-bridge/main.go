@@ -54,7 +54,12 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 	adminEmail := getenv("ICEWARP_ADMIN_EMAIL", "admin@"+domain)
 	adminPassword := getenv("ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!")
 
-	client := icewarp.NewClient(endpoint, adminEmail, adminPassword, icewarp.WithLogger(logger))
+	opts := []icewarp.Option{icewarp.WithLogger(logger)}
+	if dir := introspectDir(); dir != "" {
+		opts = append(opts, icewarp.WithIntrospection(dir))
+		logger.Info("icewarp introspection enabled", "dir", dir)
+	}
+	client := icewarp.NewClient(endpoint, adminEmail, adminPassword, opts...)
 	logger.Info("backend: IceWarp", "url", endpoint, "domain", domain)
 	return icewarp.NewRepository(client, domain)
 }
@@ -85,6 +90,20 @@ func newLogger(level string) *slog.Logger {
 		lvl = slog.LevelInfo
 	}
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+}
+
+// introspectDir reads INTROSPECT_ICEWARP: unset disables IceWarp request/
+// response body dumps; a bare truthy value uses a default folder; any other
+// value is the target directory.
+func introspectDir() string {
+	switch v := os.Getenv("INTROSPECT_ICEWARP"); strings.ToLower(v) {
+	case "":
+		return ""
+	case "1", "true", "yes", "on":
+		return "icewarp-introspect"
+	default:
+		return v
+	}
 }
 
 func getenv(key, fallback string) string {

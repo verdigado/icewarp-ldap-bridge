@@ -16,8 +16,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
+	"time"
 )
 
 const rpcNamespace = "admin:iq:rpc"
@@ -55,6 +58,9 @@ type Client struct {
 	http     *http.Client
 	logger   *slog.Logger
 
+	// introspectDir, when non-empty, is a directory each RPC body is dumped to.
+	introspectDir string
+
 	mu  sync.Mutex
 	sid string
 }
@@ -70,15 +76,24 @@ func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) { c.http = h }
 }
 
-// WithLogger sets the logger. At debug level every outgoing RPC request is
-// logged with its response body; <password> elements are redacted first. If
-// nil, logging is discarded.
+// WithLogger sets the logger. At debug level every RPC call is logged as a
+// single line (operation, HTTP status, duration). For the full request/response
+// bodies use WithIntrospection. If nil, logging is discarded.
 func WithLogger(l *slog.Logger) Option {
 	return func(c *Client) {
 		if l != nil {
 			c.logger = l
 		}
 	}
+}
+
+// WithIntrospection enables dumping the full, raw body of every RPC request and
+// response to dir, one file per body named
+// "<UTC-datetime>-<operation>-<req|res>.log" (<password> elements redacted).
+// It is independent of the log level and is intended for local debugging only —
+// it is verbose and writes credentials-adjacent payloads to disk.
+func WithIntrospection(dir string) Option {
+	return func(c *Client) { c.introspectDir = dir }
 }
 
 // NewClient returns a client for endpoint (e.g.
@@ -93,6 +108,12 @@ func NewClient(endpoint, email, password string, opts ...Option) *Client {
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+	if c.introspectDir != "" {
+		if err := os.MkdirAll(c.introspectDir, 0o700); err != nil {
+			c.logger.Warn("icewarp introspection disabled: cannot create dir", "dir", c.introspectDir, "err", err)
+			c.introspectDir = ""
+		}
 	}
 	return c
 }
@@ -112,22 +133,23 @@ func (c *Client) call(ctx context.Context, sid, command string, params, result a
 	}
 	req.Header.Set("Content-Type", "text/xml; charset=utf-8")
 
-	c.logger.Debug("icewarp request", "command", command, "url", c.endpoint, "body", redactPasswords(body))
+	start := time.Now()
+	c.introspect(start, command, "req", body)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.logger.Debug("icewarp request failed", "command", command, "err", err)
+		c.logger.Debug("icewarp call", "command", command, "dur", time.Since(start), "err", err)
 		return "", fmt.Errorf("icewarp: %s request: %w", command, err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.logger.Debug("icewarp read response failed", "command", command, "status", resp.StatusCode, "err", err)
+		c.logger.Debug("icewarp call", "command", command, "status", resp.StatusCode, "dur", time.Since(start), "err", err)
 		return "", fmt.Errorf("icewarp: read %s response: %w", command, err)
 	}
-
-	c.logger.Debug("icewarp response", "command", command, "status", resp.StatusCode, "body", redactPasswords(raw))
+	c.introspect(start, command, "res", raw)
+	c.logger.Debug("icewarp call", "command", command, "status", resp.StatusCode, "dur", time.Since(start))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("icewarp: %s: http %d", command, resp.StatusCode)
 	}
@@ -213,6 +235,18 @@ var passwordRE = regexp.MustCompile(`(<password>)[^<]*(</password>)`)
 // redactPasswords returns body as a string with any <password> contents masked.
 func redactPasswords(body []byte) string {
 	return string(passwordRE.ReplaceAll(body, []byte("${1}***${2}")))
+}
+
+// introspect dumps one RPC body to the introspection dir (no-op when disabled).
+// req and res of the same call share the start timestamp so they sort and pair.
+func (c *Client) introspect(start time.Time, command, kind string, body []byte) {
+	if c.introspectDir == "" {
+		return
+	}
+	name := fmt.Sprintf("%s-%s-%s.log", start.UTC().Format("20060102T150405.000000000"), command, kind)
+	if err := os.WriteFile(filepath.Join(c.introspectDir, name), []byte(redactPasswords(body)), 0o600); err != nil {
+		c.logger.Warn("icewarp introspection write failed", "file", name, "err", err)
+	}
 }
 
 // buildRequest assembles the <iq><query>…</query></iq> envelope. The params
