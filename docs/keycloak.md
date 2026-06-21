@@ -85,7 +85,7 @@ For write-back (sync to LDAP / provisioning) additionally:
 ## How this maps to the bridge
 
 The bridge is built on `gldap`, which covers bind, search, add, modify and
-delete — all the core operations above. Two gaps to be aware of:
+delete — all the core operations above. Three gaps to be aware of:
 
 - **No ModifyDN or Compare routes** in `gldap` v0.1.14, so the bridge cannot
   serve a rename. Keycloak only renames on RDN changes; configuring the RDN to
@@ -93,6 +93,14 @@ delete — all the core operations above. Two gaps to be aware of:
 - **Paged results** are advertised in our Root DSE, but the server returns the
   full result set in a single response. go-ldap's `SearchWithPaging` aggregates
   and stops cleanly, so paged clients still get every entry.
+- **No `createTimestamp` / `modifyTimestamp`.** The IceWarp admin RPC exposes no
+  account create/modify time (not in `getaccountsinfolist`, `getaccountproperties`,
+  or the `a_vcard` card), so the bridge can't emit those operational attributes.
+  Keycloak auto-creates "creation date" and "modification date" mappers — delete
+  or ignore them; they resolve to nothing. More importantly, **"Sync changed
+  users" depends on `modifyTimestamp`** and so can't work — use **"Sync all
+  users"** instead. (Faking a value is worse: `modifyTimestamp = now` would make
+  every sync think all users changed.)
 
 The e2e suite in `test/e2e/` exercises the core operations against both a real
 OpenLDAP and the bridge; see `ldap_keycloak_test.go`.
