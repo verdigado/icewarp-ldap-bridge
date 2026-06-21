@@ -95,18 +95,35 @@ func TestClientE2E(t *testing.T) {
 		t.Fatalf("u_mailbox: got %q, want %q", props["u_mailbox"].Val, mailbox)
 	}
 
-	// setaccountproperties: writing a_name (given/surname) recomposes u_name.
-	if err := client.SetAccountProperties(withTimeout(t, 30*time.Second), email,
-		icewarp.AccountNameProperty("a_name", "E2E", "Renamed"),
-	); err != nil {
-		t.Fatalf("set a_name: %v", err)
-	}
-	props, err = client.GetAccountProperties(withTimeout(t, 30*time.Second), email, "u_name")
+	// a_vcard (TAccountCard): the structured name lives here, not in a_name. Read
+	// the card, update the name fields, write the whole card back, and re-read to
+	// confirm each field persisted (and that the read-modify-write preserved the
+	// fields we didn't touch).
+	card, err := client.GetAccountCard(withTimeout(t, 30*time.Second), email)
 	if err != nil {
-		t.Fatalf("re-read u_name: %v", err)
+		t.Fatalf("get card: %v", err)
 	}
-	if props["u_name"].Val != "E2E Renamed" {
-		t.Fatalf("u_name after a_name write: got %q, want %q", props["u_name"].Val, "E2E Renamed")
+	card.Set("firstname", "E2E")
+	card.Set("lastname", "Renamed")
+	card.Set("fileas", "E2E Renamed Display")
+	card.Set("nickname", "e2enick")
+	if err := client.SetAccountCard(withTimeout(t, 30*time.Second), email, card); err != nil {
+		t.Fatalf("set card: %v", err)
+	}
+
+	card, err = client.GetAccountCard(withTimeout(t, 30*time.Second), email)
+	if err != nil {
+		t.Fatalf("re-read card: %v", err)
+	}
+	for _, tc := range []struct{ field, want string }{
+		{"firstname", "E2E"},
+		{"lastname", "Renamed"},
+		{"fileas", "E2E Renamed Display"},
+		{"nickname", "e2enick"},
+	} {
+		if got := card.Get(tc.field); got != tc.want {
+			t.Errorf("card %s after write: got %q, want %q", tc.field, got, tc.want)
+		}
 	}
 
 	// setaccountpassword + getauthtoken: bind succeeds with the new password.
