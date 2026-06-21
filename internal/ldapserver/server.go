@@ -7,6 +7,7 @@ package ldapserver
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -28,16 +29,21 @@ var rootDSE = map[string][]string{
 type Server struct {
 	repo   users.Repository
 	schema Schema
+	logger *slog.Logger
 	server *gldap.Server
 
 	mu     sync.Mutex
 	authed map[int]struct{} // connection IDs that completed a successful bind
 }
 
-// New builds a Server presenting repo under schema. Extra gldap options
+// New builds a Server presenting repo under schema. logger receives one debug
+// line per incoming request (nil disables logging). Extra gldap options
 // (logging, TLS, timeouts) are forwarded to the underlying gldap.Server.
-func New(repo users.Repository, schema Schema, opts ...gldap.Option) (*Server, error) {
-	s := &Server{repo: repo, schema: schema, authed: make(map[int]struct{})}
+func New(repo users.Repository, schema Schema, logger *slog.Logger, opts ...gldap.Option) (*Server, error) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{repo: repo, schema: schema, logger: logger, authed: make(map[int]struct{})}
 
 	gs, err := gldap.NewServer(opts...)
 	if err != nil {
@@ -99,6 +105,7 @@ func (s *Server) bind(w *gldap.ResponseWriter, r *gldap.Request) {
 	if err != nil {
 		return
 	}
+	s.logger.Debug("ldap bind", "dn", m.UserName, "conn", r.ConnectionID())
 	username, ok := s.schema.usernameFromDN(m.UserName)
 	if !ok {
 		return
@@ -119,6 +126,7 @@ func (s *Server) search(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
+	s.logger.Debug("ldap search", "base_dn", m.BaseDN, "scope", int64(m.Scope), "filter", m.Filter, "conn", r.ConnectionID())
 
 	// Root DSE (empty base, base scope) is public capability info.
 	if m.BaseDN == "" && int64(m.Scope) == scopeBaseObject {
@@ -164,6 +172,7 @@ func (s *Server) add(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
+	s.logger.Debug("ldap add", "dn", m.DN, "conn", r.ConnectionID())
 	username, ok := s.schema.usernameFromDN(m.DN)
 	if !ok {
 		resp.SetResultCode(gldap.ResultUnwillingToPerform)
@@ -193,6 +202,7 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
+	s.logger.Debug("ldap modify", "dn", m.DN, "attrs", changeTypes(m.Changes), "conn", r.ConnectionID())
 	username, ok := s.schema.usernameFromDN(m.DN)
 	if !ok {
 		resp.SetResultCode(gldap.ResultNoSuchObject)
@@ -257,6 +267,7 @@ func (s *Server) delete(w *gldap.ResponseWriter, r *gldap.Request) {
 		resp.SetResultCode(gldap.ResultProtocolError)
 		return
 	}
+	s.logger.Debug("ldap delete", "dn", m.DN, "conn", r.ConnectionID())
 	username, ok := s.schema.usernameFromDN(m.DN)
 	if !ok {
 		resp.SetResultCode(gldap.ResultNoSuchObject)
@@ -270,6 +281,15 @@ func (s *Server) delete(w *gldap.ResponseWriter, r *gldap.Request) {
 }
 
 // --- mapping helpers ---
+
+// changeTypes lists the attribute names touched by a modify, for debug logs.
+func changeTypes(changes []gldap.Change) []string {
+	out := make([]string, len(changes))
+	for i, c := range changes {
+		out[i] = c.Modification.Type
+	}
+	return out
+}
 
 func resultCode(err error) int {
 	switch {

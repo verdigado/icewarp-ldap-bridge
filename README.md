@@ -107,6 +107,10 @@ The IceWarp backend is configured via env vars (defaults target the dev stack):
 | `ICEWARP_ADMIN_PASSWORD`| `IceWarpDev2026!`                |
 | `LDAP_USER_BASE_DN`     | `ou=people,dc=icewarp,dc=local`  |
 
+Logging is via `log/slog` to stderr; set `LOG_LEVEL` (`debug`, `info`, `warn`,
+`error`; default `info`). At `debug` the server logs one line per incoming LDAP
+request (bind/search/add/modify/delete) with the DN/filter and connection id.
+
 ## LDAP schema
 
 The bridge serves a small, fixed schema: **users only** (no groups, no container

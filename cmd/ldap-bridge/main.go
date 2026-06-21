@@ -4,8 +4,9 @@ package main
 
 import (
 	"flag"
-	"log"
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/verdigado/icewarp-ldap-bridge/internal/icewarp"
 	"github.com/verdigado/icewarp-ldap-bridge/internal/ldapserver"
@@ -18,29 +19,33 @@ func main() {
 	useMemory := flag.Bool("use-in-memory-dummy", false, "use the in-memory dummy backend instead of IceWarp")
 	flag.Parse()
 
+	logger := newLogger(getenv("LOG_LEVEL", "info"))
+
 	schema := ldapserver.Schema{
 		BaseUserDN: getenv("LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local"),
 	}
 
-	srv, err := ldapserver.New(buildRepository(*useMemory), schema)
+	srv, err := ldapserver.New(buildRepository(*useMemory, logger), schema, logger)
 	if err != nil {
-		log.Fatalf("create server: %v", err)
+		logger.Error("create server", "err", err)
+		os.Exit(1)
 	}
 
-	log.Printf("ldap-bridge listening on %s (users under %s)", *addr, schema.BaseUserDN)
+	logger.Info("ldap-bridge listening", "addr", *addr, "base_dn", schema.BaseUserDN)
 	if err := srv.Run(*addr); err != nil {
-		log.Fatalf("run server: %v", err)
+		logger.Error("server stopped", "err", err)
+		os.Exit(1)
 	}
 }
 
 // buildRepository selects the backend. The default is IceWarp, configured from
 // the ICEWARP_* env vars (defaulting to the dev stack). The
 // --use-in-memory-dummy flag swaps in the in-memory backend with a dev admin.
-func buildRepository(useMemory bool) users.Repository {
+func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 	if useMemory {
 		repo := memory.New()
 		seedDev(repo)
-		log.Print("backend: in-memory dummy (dev admin seeded)")
+		logger.Info("backend: in-memory dummy (dev admin seeded)")
 		return repo
 	}
 
@@ -50,7 +55,7 @@ func buildRepository(useMemory bool) users.Repository {
 	adminPassword := getenv("ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!")
 
 	client := icewarp.NewClient(endpoint, adminEmail, adminPassword)
-	log.Printf("backend: IceWarp (%s, domain %s)", endpoint, domain)
+	logger.Info("backend: IceWarp", "url", endpoint, "domain", domain)
 	return icewarp.NewRepository(client, domain)
 }
 
@@ -64,6 +69,22 @@ func seedDev(repo *memory.Repository) {
 		Email:       "admin@icewarp.local",
 		Password:    "password",
 	})
+}
+
+// newLogger builds a text logger at the given level (debug|info|warn|error).
+func newLogger(level string) *slog.Logger {
+	var lvl slog.Level
+	switch strings.ToLower(level) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn", "warning":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 }
 
 func getenv(key, fallback string) string {
