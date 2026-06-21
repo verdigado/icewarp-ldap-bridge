@@ -142,11 +142,11 @@ func TestRepositoryCreateWithoutPassword(t *testing.T) {
 }
 
 func TestRepositoryGet(t *testing.T) {
-	// Name comes from the a_vcard card; fileas ("Display as") is the display
-	// name, falling back to u_name only when fileas is empty.
+	// fetch reads the card and the scalar props in one getaccountproperties
+	// call; fileas ("Display as") is the display name, falling back to u_name.
 	mock := &mockClient{
-		getCard: makeCard("firstname", "John", "lastname", "Doe", "fileas", "Johnny D"),
 		getProps: Properties{
+			"a_vcard":           {Card: makeCard("firstname", "John", "lastname", "Doe", "fileas", "Johnny D")},
 			"u_name":            {Class: "TPropertyString", Val: "John Doe"},
 			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
 		},
@@ -167,8 +167,10 @@ func TestRepositoryGet(t *testing.T) {
 
 func TestRepositoryGetDisplayNameFallsBackToUName(t *testing.T) {
 	mock := &mockClient{
-		getCard:  makeCard("firstname", "John", "lastname", "Doe"), // no fileas
-		getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}},
+		getProps: Properties{
+			"a_vcard": {Card: makeCard("firstname", "John", "lastname", "Doe")}, // no fileas
+			"u_name":  {Class: "TPropertyString", Val: "John Doe"},
+		},
 	}
 	u, err := newRepo(mock).Get(context.Background(), "jdoe")
 	if err != nil {
@@ -180,7 +182,7 @@ func TestRepositoryGetDisplayNameFallsBackToUName(t *testing.T) {
 }
 
 func TestRepositoryGetNotFound(t *testing.T) {
-	mock := &mockClient{getCardErr: &APIError{UID: "account_invalid"}}
+	mock := &mockClient{getErr: &APIError{UID: "account_invalid"}}
 	if _, err := newRepo(mock).Get(context.Background(), "ghost"); !errors.Is(err, users.ErrNotFound) {
 		t.Fatalf("get missing: got %v, want ErrNotFound", err)
 	}
@@ -236,8 +238,10 @@ func TestRepositoryListFillsNamesForAllUsers(t *testing.T) {
 
 func TestRepositoryListExactUsesGet(t *testing.T) {
 	mock := &mockClient{
-		getCard:  makeCard("firstname", "John", "lastname", "Doe"),
-		getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}},
+		getProps: Properties{
+			"a_vcard": {Card: makeCard("firstname", "John", "lastname", "Doe")},
+			"u_name":  {Class: "TPropertyString", Val: "John Doe"},
+		},
 	}
 	list, err := newRepo(mock).List(context.Background(), users.Query{Username: "jdoe"})
 	if err != nil {

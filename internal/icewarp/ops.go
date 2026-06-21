@@ -112,6 +112,7 @@ func (c *Client) GetAccountProperties(ctx context.Context, email string, props .
 			Name:    it.Value.Name,
 			Surname: it.Value.Surname,
 			List:    it.Value.Val.Items,
+			Card:    AccountCard{fields: it.Value.Fields},
 		}
 	}
 	return out, nil
@@ -121,15 +122,11 @@ func (c *Client) GetAccountProperties(ctx context.Context, email string, props .
 // structured name and full contact card. The whole card is returned so callers
 // can change a few fields and write it back without dropping the rest.
 func (c *Client) GetAccountCard(ctx context.Context, email string) (AccountCard, error) {
-	var res cardResult
-	err := c.sessionCall(ctx, "getaccountproperties", getPropsParams{
-		Email: email,
-		List:  propNameList{Items: []propNameItem{{PropName: "a_vcard"}}},
-	}, &res)
+	props, err := c.GetAccountProperties(ctx, email, "a_vcard")
 	if err != nil {
 		return AccountCard{}, err
 	}
-	return AccountCard{fields: res.Item.Val.Fields}, nil
+	return props["a_vcard"].Card, nil
 }
 
 // SetAccountCard writes the whole a_vcard card back (read-modify-write). IceWarp

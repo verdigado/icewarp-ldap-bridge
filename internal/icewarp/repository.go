@@ -260,14 +260,12 @@ func (r *Repository) Delete(ctx context.Context, username string) error {
 // admin UI edits); u_name is only a fallback display name.
 func (r *Repository) fetch(ctx context.Context, username string) (users.User, error) {
 	email := r.email(username)
-	card, err := r.client.GetAccountCard(ctx, email)
+	// One round-trip for the card (structured name) plus the scalar props.
+	props, err := r.client.GetAccountProperties(ctx, email, "a_vcard", "u_name", "u_accountdisabled")
 	if err != nil {
 		return users.User{}, mapRepoError(err)
 	}
-	props, err := r.client.GetAccountProperties(ctx, email, "u_name", "u_accountdisabled")
-	if err != nil {
-		return users.User{}, mapRepoError(err)
-	}
+	card := props["a_vcard"].Card
 	return users.User{
 		Username:    username,
 		DisplayName: cardDisplayName(card, props["u_name"].Val),

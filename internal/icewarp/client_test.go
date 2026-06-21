@@ -28,11 +28,11 @@ func TestAccountCardRoundTrip(t *testing.T) {
   </item>
 </result>`
 
-	var res cardResult
+	var res propsResult
 	if err := xml.Unmarshal([]byte(resp), &res); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	card := AccountCard{fields: res.Item.Val.Fields}
+	card := AccountCard{fields: res.Items[0].Value.Fields}
 	if card.Get("firstname") != "John1" || card.Get("lastname") != "Doe1" || card.Get("nickname") != "Spitzname" {
 		t.Fatalf("decoded card: %+v", card.fields)
 	}

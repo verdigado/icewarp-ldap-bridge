@@ -20,11 +20,12 @@ func (a Account) Disabled() bool { return a.State == 1 }
 // Property is a typed value read from getaccountproperties. Which fields are
 // populated depends on Class.
 type Property struct {
-	Class   string   // e.g. TPropertyString, TAccountName, TPropertyStringList
-	Val     string   // TPropertyString scalar
-	Name    string   // TAccountName given name
-	Surname string   // TAccountName surname
-	List    []string // TPropertyStringList items
+	Class   string      // e.g. TPropertyString, TAccountName, TPropertyStringList, TAccountCard
+	Val     string      // TPropertyString scalar
+	Name    string      // TAccountName given name
+	Surname string      // TAccountName surname
+	List    []string    // TPropertyStringList items
+	Card    AccountCard // TAccountCard contact card
 }
 
 // Properties maps property name to its typed value.
@@ -286,18 +287,6 @@ type propsResult struct {
 	Items   []propRespItem `xml:"item"`
 }
 
-// cardResult decodes a getaccountproperties response that asked for a_vcard. The
-// card's fields are captured generically (",any") so the full card round-trips.
-type cardResult struct {
-	XMLName xml.Name `xml:"result"`
-	Item    struct {
-		Val struct {
-			Class  string      `xml:"classname"`
-			Fields []cardField `xml:",any"`
-		} `xml:"propertyval"`
-	} `xml:"item"`
-}
-
 type propRespItem struct {
 	PropName string  `xml:"apiproperty>propname"`
 	Value    propVal `xml:"propertyval"`
@@ -305,10 +294,11 @@ type propRespItem struct {
 }
 
 type propVal struct {
-	Class   string   `xml:"classname"`
-	Name    string   `xml:"name"`
-	Surname string   `xml:"surname"`
-	Val     valField `xml:"val"`
+	Class   string      `xml:"classname"`
+	Name    string      `xml:"name"`
+	Surname string      `xml:"surname"`
+	Val     valField    `xml:"val"`
+	Fields  []cardField `xml:",any"` // TAccountCard leaf fields (empty for other classes)
 }
 
 // valField holds a <val> that is either scalar text (TPropertyString) or a list
