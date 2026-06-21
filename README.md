@@ -78,3 +78,20 @@ the management port). The file lands in `docker/keycloak/realms/dev-realm.json`.
 
 To re-import an updated export, delete the realm first (or reset the Keycloak
 database) — startup import never overwrites an existing realm.
+
+## Tests
+
+End-to-end tests live in `test/e2e/` and run against the live LDAP server from
+the dev stack. They are gated behind the `e2e` build tag, so plain
+`go test ./...` skips them.
+
+Start the directory, then run the suite via the wrapper:
+
+```bash
+docker compose up -d ldap
+scripts/e2e-test.sh                 # whole suite
+scripts/e2e-test.sh -run TestBind   # a single test (extra args pass through)
+```
+
+They default to the dev stack and read `LDAP_E2E_*` overrides from `.env`; see
+`test/e2e/config_test.go` for the variables.
