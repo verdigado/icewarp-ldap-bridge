@@ -16,10 +16,25 @@ const (
 	repoOpTimeout   = 30 * time.Second
 )
 
+// accountAPI is the slice of the IceWarp client the repository depends on. The
+// repository takes it (satisfied by *Client) rather than the concrete type, so
+// tests can inject a mock and verify how the client is driven.
+type accountAPI interface {
+	GetAuthToken(ctx context.Context, email, password string) (*AuthToken, error)
+	GetAccountProperties(ctx context.Context, email string, props ...string) (Properties, error)
+	ListAccounts(ctx context.Context, domain, nameMask string, offset, count int) ([]Account, int, error)
+	CreateAccount(ctx context.Context, domain string, props ...WriteProperty) error
+	SetAccountPassword(ctx context.Context, email, password string, ignorePolicy bool) error
+	SetAccountProperties(ctx context.Context, email string, props ...WriteProperty) error
+	DeleteAccounts(ctx context.Context, domain string, emails ...string) error
+}
+
+var _ accountAPI = (*Client)(nil)
+
 // Repository is a users.Repository backed by the IceWarp admin RPC API. It maps
 // a username to the account "<username>@<domain>" and keeps no LDAP knowledge.
 type Repository struct {
-	client *Client
+	client accountAPI
 	domain string
 }
 

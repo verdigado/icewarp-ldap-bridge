@@ -1,86 +1,90 @@
-package icewarp_test
+package icewarp
 
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"regexp"
-	"strings"
-	"sync"
 	"testing"
 
-	"github.com/verdigado/icewarp-ldap-bridge/internal/icewarp"
 	"github.com/verdigado/icewarp-ldap-bridge/internal/users"
 )
 
-// These tests exercise the IceWarp repository against a fake admin-RPC endpoint
-// (httptest), so the real client + XML marshaling run, but no live server is
-// needed. Responses are keyed by command name; requests are recorded so we can
-// assert the repository drives the API correctly.
+// These tests verify the repository's mapping logic by injecting a mock client
+// and asserting how it is driven — not by going over HTTP (that is the client's
+// own concern, covered by its e2e test).
 
-var commandRE = regexp.MustCompile(`<commandname>([^<]+)</commandname>`)
+// mockClient records the calls the repository makes and returns canned results.
+type mockClient struct {
+	authEmail, authPassword string
+	authResult              *AuthToken
+	authErr                 error
 
-type fakeServer struct {
-	*httptest.Server
-	mu        sync.Mutex
-	requests  []string          // raw request bodies, in order
-	responses map[string]string // command -> inner <query> payload
+	getProps Properties
+	getErr   error
+
+	listMask     string
+	listAccounts []Account
+	listTotal    int
+
+	createDomain string
+	createProps  []WriteProperty
+
+	pwEmail, pwPassword string
+	pwIgnore            bool
+
+	setEmail string
+	setProps []WriteProperty
+
+	deleteDomain string
+	deleteEmails []string
 }
 
-func newFakeServer(t *testing.T, responses map[string]string) *fakeServer {
-	t.Helper()
-	fs := &fakeServer{responses: responses}
-	fs.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		cmd := ""
-		if m := commandRE.FindStringSubmatch(string(body)); m != nil {
-			cmd = m[1]
-		}
-
-		fs.mu.Lock()
-		fs.requests = append(fs.requests, string(body))
-		payload, ok := fs.responses[cmd]
-		fs.mu.Unlock()
-
-		w.Header().Set("Content-Type", "application/xml")
-		if !ok {
-			payload = "<result>1</result>" // default: write succeeded
-		}
-		// Failures are signalled by iq/@type="error", not by the payload.
-		respType := "result"
-		if strings.HasPrefix(strings.TrimSpace(payload), "<error") {
-			respType = "error"
-		}
-		// sid attribute is required so session commands can authenticate.
-		_, _ = io.WriteString(w, `<iq type="`+respType+`" sid="TESTSID"><query xmlns="admin:iq:rpc">`+payload+`</query></iq>`)
-	}))
-	t.Cleanup(fs.Close)
-	return fs
-}
-
-// requestFor returns the recorded request body for a command, or "".
-func (fs *fakeServer) requestFor(cmd string) string {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	for _, body := range fs.requests {
-		if strings.Contains(body, "<commandname>"+cmd+"</commandname>") {
-			return body
-		}
+func (m *mockClient) GetAuthToken(_ context.Context, email, password string) (*AuthToken, error) {
+	m.authEmail, m.authPassword = email, password
+	if m.authErr != nil {
+		return nil, m.authErr
 	}
-	return ""
+	if m.authResult != nil {
+		return m.authResult, nil
+	}
+	return &AuthToken{Token: "ok"}, nil
 }
 
-func newRepo(t *testing.T, responses map[string]string) (*icewarp.Repository, *fakeServer) {
-	fs := newFakeServer(t, responses)
-	client := icewarp.NewClient(fs.URL, "admin@icewarp.local", "secret")
-	return icewarp.NewRepository(client, "icewarp.local"), fs
+func (m *mockClient) GetAccountProperties(_ context.Context, _ string, _ ...string) (Properties, error) {
+	return m.getProps, m.getErr
+}
+
+func (m *mockClient) ListAccounts(_ context.Context, _, nameMask string, _, _ int) ([]Account, int, error) {
+	m.listMask = nameMask
+	return m.listAccounts, m.listTotal, nil
+}
+
+func (m *mockClient) CreateAccount(_ context.Context, domain string, props ...WriteProperty) error {
+	m.createDomain, m.createProps = domain, props
+	return nil
+}
+
+func (m *mockClient) SetAccountPassword(_ context.Context, email, password string, ignorePolicy bool) error {
+	m.pwEmail, m.pwPassword, m.pwIgnore = email, password, ignorePolicy
+	return nil
+}
+
+func (m *mockClient) SetAccountProperties(_ context.Context, email string, props ...WriteProperty) error {
+	m.setEmail, m.setProps = email, props
+	return nil
+}
+
+func (m *mockClient) DeleteAccounts(_ context.Context, domain string, emails ...string) error {
+	m.deleteDomain, m.deleteEmails = domain, emails
+	return nil
+}
+
+func newRepo(client accountAPI) *Repository {
+	return &Repository{client: client, domain: "icewarp.local"}
 }
 
 func TestRepositoryCreate(t *testing.T) {
-	repo, fs := newRepo(t, nil) // all writes default to success
-	err := repo.Create(context.Background(), users.User{
+	mock := &mockClient{}
+	err := newRepo(mock).Create(context.Background(), users.User{
 		Username:    "jdoe",
 		DisplayName: "John Doe",
 		GivenName:   "John",
@@ -91,38 +95,40 @@ func TestRepositoryCreate(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	create := fs.requestFor("createaccount")
-	if create == "" {
-		t.Fatal("no createaccount request recorded")
+	if mock.createDomain != "icewarp.local" {
+		t.Errorf("create domain: got %q", mock.createDomain)
 	}
-	for _, want := range []string{
-		"<domainstr>icewarp.local</domainstr>",
-		"<propname>u_mailbox</propname></apiproperty><propertyval><classname>TPropertyString</classname><val>jdoe</val>",
-		"<propname>u_type</propname></apiproperty><propertyval><classname>TPropertyString</classname><val>0</val>",
-		"<propname>u_name</propname></apiproperty><propertyval><classname>TPropertyString</classname><val>John Doe</val>",
-		"<propname>a_name</propname></apiproperty><propertyval><classname>TAccountName</classname><name>John</name><surname>Doe</surname>",
-	} {
-		if !strings.Contains(create, want) {
-			t.Errorf("createaccount request missing %q\n got: %s", want, create)
-		}
+	assertStringProp(t, mock.createProps, "u_mailbox", "jdoe")
+	assertStringProp(t, mock.createProps, "u_type", "0")
+	assertStringProp(t, mock.createProps, "u_name", "John Doe")
+	if v, ok := propByName(mock.createProps, "a_name"); !ok || v.given != "John" || v.surname != "Doe" {
+		t.Errorf("a_name prop: got %+v (present=%v)", v, ok)
 	}
 
-	pw := fs.requestFor("setaccountpassword")
-	if !strings.Contains(pw, "<accountemail>jdoe@icewarp.local</accountemail>") || !strings.Contains(pw, "<password>pw</password>") {
-		t.Errorf("setaccountpassword request wrong: %s", pw)
+	// Password goes through the dedicated command, with policy bypassed.
+	if mock.pwEmail != "jdoe@icewarp.local" || mock.pwPassword != "pw" || !mock.pwIgnore {
+		t.Errorf("setpassword: got %q %q ignore=%v", mock.pwEmail, mock.pwPassword, mock.pwIgnore)
+	}
+}
+
+func TestRepositoryCreateWithoutPassword(t *testing.T) {
+	mock := &mockClient{}
+	if err := newRepo(mock).Create(context.Background(), users.User{Username: "jdoe"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if mock.pwEmail != "" {
+		t.Errorf("setpassword should not be called without a password, got %q", mock.pwEmail)
 	}
 }
 
 func TestRepositoryGet(t *testing.T) {
-	repo, _ := newRepo(t, map[string]string{
-		"getaccountproperties": propsResult(map[string]string{
-			"u_name":            `<classname>TPropertyString</classname><val>John Doe</val>`,
-			"a_name":            `<classname>TAccountName</classname><name>John</name><surname>Doe</surname>`,
-			"u_accountdisabled": `<classname>TPropertyString</classname><val>0</val>`,
-		}),
-	})
+	mock := &mockClient{getProps: Properties{
+		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
+		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
+		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+	}}
 
-	u, err := repo.Get(context.Background(), "jdoe")
+	u, err := newRepo(mock).Get(context.Background(), "jdoe")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -136,89 +142,107 @@ func TestRepositoryGet(t *testing.T) {
 }
 
 func TestRepositoryGetNotFound(t *testing.T) {
-	repo, _ := newRepo(t, map[string]string{
-		"getaccountproperties": `<error uid="account_invalid"/>`,
-	})
-	if _, err := repo.Get(context.Background(), "ghost"); !errors.Is(err, users.ErrNotFound) {
+	mock := &mockClient{getErr: &APIError{UID: "account_invalid"}}
+	if _, err := newRepo(mock).Get(context.Background(), "ghost"); !errors.Is(err, users.ErrNotFound) {
 		t.Fatalf("get missing: got %v, want ErrNotFound", err)
 	}
 }
 
 func TestRepositoryListPrefix(t *testing.T) {
-	repo, fs := newRepo(t, map[string]string{
-		"getaccountsinfolist": `<result>` +
-			account("John Doe", "jdoe@icewarp.local", 0) +
-			account("Front Desk", "desk@icewarp.local", 7) + // not a user account
-			`<offset>0</offset><overallcount>2</overallcount></result>`,
-		"getaccountproperties": propsResult(map[string]string{
-			"a_name": `<classname>TAccountName</classname><name>John</name><surname>Doe</surname>`,
-		}),
-	})
+	mock := &mockClient{
+		listAccounts: []Account{
+			{Name: "John Doe", Email: "jdoe@icewarp.local", AccountType: 0},
+			{Name: "Front Desk", Email: "desk@icewarp.local", AccountType: 7}, // not a user
+		},
+		listTotal: 2,
+		getProps:  Properties{"a_name": {Class: "TAccountName", Name: "John", Surname: "Doe"}},
+	}
 
-	list, err := repo.List(context.Background(), users.Query{UsernamePrefix: "j"})
+	list, err := newRepo(mock).List(context.Background(), users.Query{UsernamePrefix: "j"})
 	if err != nil {
 		t.Fatalf("list: %v", err)
+	}
+	if mock.listMask != "j*" {
+		t.Errorf("namemask pushdown: got %q, want %q", mock.listMask, "j*")
 	}
 	if len(list) != 1 || list[0].Username != "jdoe" || list[0].GivenName != "John" || list[0].Surname != "Doe" {
 		t.Fatalf("list: unexpected %+v", list)
 	}
-	if req := fs.requestFor("getaccountsinfolist"); !strings.Contains(req, "<namemask>j*</namemask>") {
-		t.Errorf("list namemask not pushed down: %s", req)
+}
+
+func TestRepositoryListExactUsesGet(t *testing.T) {
+	mock := &mockClient{getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}}}
+	list, err := newRepo(mock).List(context.Background(), users.Query{Username: "jdoe"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if mock.listMask != "" {
+		t.Errorf("exact lookup should not call ListAccounts (mask=%q)", mock.listMask)
+	}
+	if len(list) != 1 || list[0].Username != "jdoe" {
+		t.Fatalf("list exact: unexpected %+v", list)
 	}
 }
 
 func TestRepositoryAuthenticate(t *testing.T) {
 	cases := []struct {
-		name    string
-		payload string
-		want    error
+		name string
+		err  error
+		want error
 	}{
-		{"valid", `<result><authtoken>ABC123</authtoken></result>`, nil},
-		{"wrong-password", `<error uid="auth_login_invalid"/>`, users.ErrInvalidCredentials},
-		{"disabled", `<error uid="account_disabled_2"/>`, users.ErrInvalidCredentials},
+		{"valid", nil, nil},
+		{"wrong-password", ErrInvalidCredentials, users.ErrInvalidCredentials},
+		{"disabled", ErrAccountDisabled, users.ErrInvalidCredentials},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, _ := newRepo(t, map[string]string{"getauthtoken": tc.payload})
-			err := repo.Authenticate(context.Background(), "jdoe", "pw")
+			mock := &mockClient{authErr: tc.err}
+			err := newRepo(mock).Authenticate(context.Background(), "jdoe", "pw")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("authenticate: got %v, want %v", err, tc.want)
+			}
+			if mock.authEmail != "jdoe@icewarp.local" {
+				t.Errorf("authenticate email: got %q", mock.authEmail)
 			}
 		})
 	}
 }
 
+func TestRepositorySetPassword(t *testing.T) {
+	mock := &mockClient{}
+	if err := newRepo(mock).SetPassword(context.Background(), "jdoe", "new"); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	if mock.pwEmail != "jdoe@icewarp.local" || mock.pwPassword != "new" || !mock.pwIgnore {
+		t.Errorf("setpassword: got %q %q ignore=%v", mock.pwEmail, mock.pwPassword, mock.pwIgnore)
+	}
+}
+
 func TestRepositoryDelete(t *testing.T) {
-	repo, fs := newRepo(t, nil)
-	if err := repo.Delete(context.Background(), "jdoe"); err != nil {
+	mock := &mockClient{}
+	if err := newRepo(mock).Delete(context.Background(), "jdoe"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if req := fs.requestFor("deleteaccounts"); !strings.Contains(req, "<item>jdoe@icewarp.local</item>") {
-		t.Errorf("deleteaccounts request wrong: %s", req)
+	if mock.deleteDomain != "icewarp.local" || len(mock.deleteEmails) != 1 || mock.deleteEmails[0] != "jdoe@icewarp.local" {
+		t.Errorf("delete: domain %q emails %v", mock.deleteDomain, mock.deleteEmails)
 	}
 }
 
-// --- response builders ---
+// --- helpers (internal test: can read WriteProperty internals) ---
 
-func propsResult(props map[string]string) string {
-	var b strings.Builder
-	b.WriteString("<result>")
-	for name, val := range props {
-		b.WriteString("<item><apiproperty><propname>" + name + "</propname></apiproperty><propertyval>" + val + "</propertyval></item>")
+func propByName(props []WriteProperty, name string) (propertyValue, bool) {
+	for _, p := range props {
+		if p.propName == name {
+			return p.value, true
+		}
 	}
-	b.WriteString("</result>")
-	return b.String()
+	return propertyValue{}, false
 }
 
-func account(name, email string, accountType int) string {
-	return "<item><name>" + name + "</name><email>" + email + "</email>" +
-		"<accounttype>" + itoa(accountType) + "</accounttype>" +
-		"<accountstate><classname>TAccountState</classname><state>0</state></accountstate></item>"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+func assertStringProp(t *testing.T, props []WriteProperty, name, want string) {
+	t.Helper()
+	v, ok := propByName(props, name)
+	if !ok || v.class != "TPropertyString" || v.val != want {
+		t.Errorf("prop %s: got %+v (present=%v), want TPropertyString=%q", name, v, ok, want)
 	}
-	return string(rune('0' + n))
 }
