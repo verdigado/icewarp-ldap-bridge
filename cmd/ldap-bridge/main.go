@@ -92,12 +92,12 @@ func newLogger(level string) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 }
 
-// introspectDir reads INTROSPECT_ICEWARP: unset disables IceWarp request/
-// response body dumps; a bare truthy value uses a default folder; any other
-// value is the target directory.
+// introspectDir reads INTROSPECT_ICEWARP: unset or a falsy value (0/false/no/
+// off) disables IceWarp request/response body dumps; a truthy value (1/true/
+// yes/on) uses a default folder; any other value is the target directory.
 func introspectDir() string {
 	switch v := os.Getenv("INTROSPECT_ICEWARP"); strings.ToLower(v) {
-	case "":
+	case "", "0", "false", "no", "off":
 		return ""
 	case "1", "true", "yes", "on":
 		return "icewarp-introspect"
