@@ -3,6 +3,7 @@ package ldapserver
 import (
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/verdigado/icewarp-ldap-bridge/internal/users"
 )
 
@@ -43,6 +44,9 @@ func (s Schema) attrs(u users.User) map[string][]string {
 	a := map[string][]string{
 		"objectclass": userObjectClasses,
 		"uid":         {u.Username},
+		// A real directory exposes a stable unique id; clients (Keycloak) use it
+		// as the federation link, so it must not change across restarts.
+		"entryuuid": {stableUUID(u.Username)},
 	}
 	if u.DisplayName != "" {
 		a["cn"] = []string{u.DisplayName}
@@ -99,6 +103,12 @@ func queryFromFilter(filter string) users.Query {
 	default:
 		return users.Query{}
 	}
+}
+
+// stableUUID derives a deterministic UUID from a username, so a user's id is
+// the same on every read and across restarts.
+func stableUUID(username string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(username)).String()
 }
 
 func first(vals []string) string {

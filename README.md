@@ -133,6 +133,7 @@ Each user is presented as one entry:
   | `givenName`    | given name             | `a_name` (given)         |
   | `sn`           | surname                | `a_name` (surname)       |
   | `mail`         | email (`<username>@<domain>`) | derived           |
+  | `entryUUID`    | stable unique id (federation link) | derived from username |
   | `userPassword` | write-only (bind / set) | `getauthtoken` / `setaccountpassword` |
 
 Operations: **bind** (validate a user's password by binding as their DN),

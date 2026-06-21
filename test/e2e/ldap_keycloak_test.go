@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-ldap/ldap/v3"
@@ -182,6 +183,56 @@ func TestSearchKeycloakUserLookup(t *testing.T) {
 	}
 }
 
+// TestSearchReturnsPagingControl checks that a search carrying the paged-results
+// control gets a paging control back in the response. Keycloak logs a warning
+// ("Did not receive response controls for paginated query") otherwise.
+func TestSearchReturnsPagingControl(t *testing.T) {
+	cfg := loadConfig()
+	conn := dialAndBind(t, cfg)
+	defer conn.Close()
+
+	req := ldap.NewSearchRequest(
+		cfg.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
+		"(uid=*)", []string{"uid"},
+		[]ldap.Control{ldap.NewControlPaging(100)},
+	)
+	res, err := conn.Search(req)
+	if err != nil {
+		t.Fatalf("paged search: %v", err)
+	}
+	if ldap.FindControl(res.Controls, ldap.ControlTypePaging) == nil {
+		t.Fatal("response is missing the paged-results control")
+	}
+}
+
+// TestEntryHasStableUUID checks that entries carry a non-empty entryUUID that is
+// stable across reads — Keycloak uses it as the federation link id.
+func TestEntryHasStableUUID(t *testing.T) {
+	cfg := loadConfig()
+	conn := dialAndBind(t, cfg)
+	defer conn.Close()
+
+	addUser(t, conn, cfg.UserBaseDN, "e2e-uuid", "e2e-uuid@icewarp.local", "")
+
+	read := func() string {
+		req := ldap.NewSearchRequest(cfg.UserBaseDN, ldap.ScopeWholeSubtree,
+			ldap.NeverDerefAliases, 0, 0, false, "(uid=e2e-uuid)", []string{"entryUUID"}, nil)
+		res, err := conn.Search(req)
+		if err != nil || len(res.Entries) != 1 {
+			t.Fatalf("search: %d entries, err %v", len(res.Entries), err)
+		}
+		return attrCI(res.Entries[0], "entryUUID")
+	}
+
+	first := read()
+	if first == "" {
+		t.Fatal("entry has no entryUUID")
+	}
+	if second := read(); second != first {
+		t.Fatalf("entryUUID changed between reads: %q vs %q", first, second)
+	}
+}
+
 // TestPagedSearch covers LDAPOperationManager.searchPaginated: a paged search
 // (PagedResultsControl) must return the full result set across pages.
 func TestPagedSearch(t *testing.T) {
@@ -215,6 +266,17 @@ func contains(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// attrCI reads an attribute case-insensitively (LDAP attribute names are
+// case-insensitive, but go-ldap's GetAttributeValue is not).
+func attrCI(e *ldap.Entry, name string) string {
+	for _, a := range e.Attributes {
+		if strings.EqualFold(a.Name, name) && len(a.Values) > 0 {
+			return a.Values[0]
+		}
+	}
+	return ""
 }
 
 func dns(res *ldap.SearchResult) []string {

@@ -154,7 +154,25 @@ func (s *Server) search(w *gldap.ResponseWriter, r *gldap.Request) {
 		}
 		_ = w.Write(r.NewSearchResponseEntry(dn, gldap.WithAttributes(attrs)))
 	}
+
+	// We return everything in one response, so when the client used the paged
+	// results control we acknowledge it with an empty cookie (= last page).
+	// Clients (e.g. Keycloak) warn if the control is missing from the response.
+	if requestedPaging(m.Controls) {
+		if pc, err := gldap.NewControlPaging(0); err == nil {
+			resp.SetControls(pc)
+		}
+	}
 	resp.SetResultCode(gldap.ResultSuccess)
+}
+
+func requestedPaging(controls []gldap.Control) bool {
+	for _, c := range controls {
+		if c != nil && c.GetControlType() == gldap.ControlTypePaging {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) add(w *gldap.ResponseWriter, r *gldap.Request) {
