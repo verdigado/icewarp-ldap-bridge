@@ -7,17 +7,15 @@ operations.
 
 ## Setup
 
-`cmd/ldap-bridge` is the server. By default it uses the **IceWarp** backend
-(talking to the IceWarp admin RPC API); `--use-in-memory-dummy` swaps in an
-in-memory backend seeded with a dev admin, for running without a live IceWarp.
+`cmd/ldap-bridge` is the server: it speaks LDAP to clients and translates each
+request into IceWarp admin RPC operations.
 
 ```bash
 go build -o bin/ldap-bridge ./cmd/ldap-bridge
-./bin/ldap-bridge                                # IceWarp backend, listens on :3389
+./bin/ldap-bridge                      # listens on :3389
 
 # or run directly
-go run ./cmd/ldap-bridge --use-in-memory-dummy   # in-memory dummy backend
-go run ./cmd/ldap-bridge -addr :3391             # custom listen address
+go run ./cmd/ldap-bridge -addr :3391   # custom listen address
 ```
 
 `scripts/run-bridge.sh` wraps this: it loads `.env`, prints the effective
@@ -170,9 +168,10 @@ They default to the dev stack (real OpenLDAP) and read `LDAP_E2E_*` overrides fr
 `.env`; see `test/e2e/config_test.go` for the variables.
 
 Because all LDAP behaviour lives in the server, the **same suite runs against the
-bridge with either backend** — point `LDAP_E2E_URL` at the running bridge. The
-bind account must be a user DN under the base DN (`uid=admin,ou=people,…`, not at
-the root):
+bridge with either backend** — point `LDAP_E2E_URL` at the running bridge. For
+development without a live IceWarp, `--use-in-memory-dummy` swaps in an in-memory
+backend seeded with a dev admin (`admin` / `password`). The bind account must be a
+user DN under the base DN (`uid=admin,ou=people,…`, not at the root):
 
 ```bash
 # against the bridge using the in-memory backend (seeded admin / "password")
