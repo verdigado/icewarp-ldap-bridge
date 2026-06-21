@@ -47,8 +47,7 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 # The image's default GOPATH (/go) isn't writable for the dev user, which breaks
-# the module cache. Fall back to a writable one when that's the case (mirrors
-# scripts/e2e-test.sh).
+# the module cache. Fall back to a writable one when that's the case.
 if [ ! -w "$(go env GOPATH)" ]; then
   export GOPATH="$HOME/go"
 fi

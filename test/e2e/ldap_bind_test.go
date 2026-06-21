@@ -1,13 +1,13 @@
-//go:build e2e
+//go:build e2e_ldap
 
-// Package e2e holds end-to-end tests that run against a live LDAP server.
+// Package e2e holds end-to-end tests that run against a live LDAP server (the
+// bridge or a stock OpenLDAP). Run them with:
 //
-// Run them against the dev stack (docker-compose up ldap) with:
+//	go test -tags e2e_ldap -count=1 ./test/e2e/...
 //
-//	go test -tags e2e ./test/e2e/...
-//
-// Connection details default to the local dev stack and can be overridden
-// via the LDAP_URL, LDAP_ADMIN_DN and LDAP_ADMIN_PASSWORD env vars.
+// Connection details default to the local dev stack and can be overridden via
+// the LDAP_E2E_URL, LDAP_E2E_ADMIN_DN and LDAP_E2E_ADMIN_PASSWORD env vars (see
+// config_test.go).
 package e2e
 
 import (

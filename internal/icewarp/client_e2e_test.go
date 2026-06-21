@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e_icewarp
 
 package icewarp_test
 
@@ -14,7 +14,7 @@ import (
 
 // End-to-end test for the IceWarp client, run against the live dev instance:
 //
-//	go test -tags e2e ./internal/icewarp/...
+//	go test -tags e2e_icewarp ./internal/icewarp/...
 //
 // Connection details default to the dev stack (reachable as icewarp:80 from the
 // devcontainer) and are overridable via ICEWARP_E2E_* env vars.

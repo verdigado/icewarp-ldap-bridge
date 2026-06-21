@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e_ldap
 
 package e2e
 
@@ -18,7 +18,7 @@ type Config struct {
 // dev-stack defaults.
 func loadConfig() Config {
 	return Config{
-		URL:           env("LDAP_E2E_URL", "ldap://ldap:389"),
+		URL:           env("LDAP_E2E_URL", "ldap://localhost:3389"),
 		AdminDN:       env("LDAP_E2E_ADMIN_DN", "uid=admin,dc=icewarp,dc=local"),
 		AdminPassword: env("LDAP_E2E_ADMIN_PASSWORD", "password"),
 		UserBaseDN:    env("LDAP_E2E_USER_BASE_DN", "ou=people,dc=icewarp,dc=local"),

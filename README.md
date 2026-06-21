@@ -150,42 +150,57 @@ database) — startup import never overwrites an existing realm.
 
 ### Tests
 
-End-to-end tests live in `test/e2e/` and run against a live LDAP server. They are
-gated behind the `e2e` build tag, so plain `go test ./...` skips them.
+There are three suites. The two e2e suites are gated behind build tags, so the
+unit suite stays dependency-free. `-count=1` on the e2e suites disables the test
+cache (they depend on external server state).
 
-Start a server, then run the suite via the wrapper:
+#### 1. Unit tests
+
+No external dependencies — run anywhere:
 
 ```bash
-docker compose up -d ldap            # or: go run ./cmd/ldap-bridge
-scripts/e2e-test.sh                 # whole suite
-scripts/e2e-test.sh -run TestBind   # a single test (extra args pass through)
+go test ./...
 ```
 
-They default to the dev stack (real OpenLDAP) and read `LDAP_E2E_*` overrides from
-`.env`; see `test/e2e/config_test.go` for the variables.
+#### 2. LDAP e2e — `test/e2e/`, tag `e2e_ldap`
 
-Because all LDAP behaviour lives in the server, the **same suite runs against the
-bridge with either backend** — point `LDAP_E2E_URL` at the running bridge. For
-development without a live IceWarp, `--use-in-memory-dummy` swaps in an in-memory
-backend seeded with a dev admin (`admin` / `password`). The bind account must be a
-user DN under the base DN (`uid=admin,ou=people,…`, not at the root):
+Drives a live LDAP server over the wire, asserting the protocol behaviour
+(bind/search/CRUD/Root DSE). Because all LDAP logic lives in the server, the same
+suite runs against **the bridge (either backend)** or a stock **OpenLDAP**; point
+`LDAP_E2E_*` at the target (see `test/e2e/config_test.go` for the variables). The
+bind account must be a user DN under the base DN (`uid=admin,ou=people,…`, not the
+root).
 
 ```bash
-# against the bridge using the in-memory backend (seeded admin / "password")
+# against the bridge with the in-memory backend (seeded admin / "password");
+# no live IceWarp needed
 go run ./cmd/ldap-bridge --use-in-memory-dummy &
 LDAP_E2E_URL=ldap://localhost:3389 \
   LDAP_E2E_ADMIN_DN=uid=admin,ou=people,dc=icewarp,dc=local \
   LDAP_E2E_ADMIN_PASSWORD=password \
-  go test -tags e2e -count=1 ./test/e2e/...
+  go test -tags e2e_ldap -count=1 ./test/e2e/...
 
-# against the bridge using the IceWarp backend (live IceWarp; bind as a real
+# against the bridge with the IceWarp backend (live IceWarp; bind as a real
 # account — the wrong-password test hits IceWarp's ~25-30s tarpit)
 go run ./cmd/ldap-bridge &
 LDAP_E2E_URL=ldap://localhost:3389 \
   LDAP_E2E_ADMIN_DN=uid=admin,ou=people,dc=icewarp,dc=local \
   LDAP_E2E_ADMIN_PASSWORD=IceWarpDev2026! \
-  go test -tags e2e -count=1 -timeout 300s ./test/e2e/...
+  go test -tags e2e_ldap -count=1 -timeout 300s ./test/e2e/...
+
+# against the reference OpenLDAP (docker compose up -d ldap)
+LDAP_E2E_URL=ldap://ldap:389 \
+  LDAP_E2E_ADMIN_DN=uid=admin,dc=icewarp,dc=local \
+  LDAP_E2E_ADMIN_PASSWORD=password \
+  go test -tags e2e_ldap -count=1 ./test/e2e/...
 ```
 
-The IceWarp client and repository have their own e2e tests under
-`internal/icewarp/`, run against the live instance via `ICEWARP_E2E_*` vars.
+#### 3. IceWarp client e2e — `internal/icewarp/`, tag `e2e_icewarp`
+
+Exercises the IceWarp admin RPC client directly against a live IceWarp instance
+(auth, account CRUD, the `a_vcard` name round-trip). Defaults target the dev stack
+(reachable as `icewarp:80` from the devcontainer); override via `ICEWARP_E2E_*`.
+
+```bash
+go test -tags e2e_icewarp -count=1 ./internal/icewarp/
+```
