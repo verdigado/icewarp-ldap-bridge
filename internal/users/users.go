@@ -19,19 +19,20 @@ var (
 )
 
 // User is the domain object the bridge serves. It is backend-agnostic: the
-// memory and IceWarp repositories both speak in terms of it.
+// memory and IceWarp repositories both speak in terms of it, and these are
+// neutral domain names — the LDAP attribute mapping lives in the ldapserver
+// layer, the IceWarp property mapping in the icewarp layer.
 type User struct {
-	// Username is the unique key (LDAP uid / IceWarp mailbox local part).
-	Username string
-	// DisplayName is the human-readable name (LDAP cn / IceWarp card fileas).
-	DisplayName string
-	GivenName   string // LDAP givenName / IceWarp card firstname
-	Surname     string // LDAP sn / IceWarp card lastname
-	MiddleName  string // LDAP initials / IceWarp card middlename
-	Nickname    string // LDAP displayName / IceWarp card nickname
-	Suffix      string // LDAP generationQualifier / IceWarp card suffix
-	Title       string // LDAP personalTitle / IceWarp card title (honorific)
-	Email       string // LDAP mail
+	// Username is the unique key (the mailbox local part).
+	Username    string
+	DisplayName string // the human-readable name
+	GivenName   string // first name
+	Surname     string // last name
+	MiddleName  string
+	Nickname    string
+	Suffix      string // name suffix, e.g. Jr / III
+	Title       string // honorific, e.g. Herr / Dr
+	Email       string
 	Disabled    bool
 
 	// Password is write-only: set it on Create; reads never populate it.
