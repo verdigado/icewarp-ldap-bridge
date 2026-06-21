@@ -24,8 +24,8 @@ feasibility work, not a full product reference.
 ## Access
 
 - Web admin console: <http://localhost:8081/admin/>
-- Admin login: `admin@icewarp.local` / `IceWarpDev2026!` (`ICEWARP_ADMIN_*` in
-  `.env`).
+- Admin login: `admin@icewarp.local`, password from `ICEWARP_ADMIN_PASSWORD` in
+  `.env` (see `.env.example`).
 - Primary domain: `icewarp.local` (`ICEWARP_DOMAIN`).
 
 ### Two separate web apps

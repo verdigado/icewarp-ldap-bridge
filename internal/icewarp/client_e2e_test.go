@@ -17,7 +17,7 @@ import (
 //	go test -tags e2e_icewarp ./internal/icewarp/...
 //
 // Connection details default to the dev stack (reachable as icewarp:80 from the
-// devcontainer) and are overridable via ICEWARP_E2E_* env vars.
+// devcontainer) and are overridable via ICEWARP_* env vars.
 //
 // The bad-credentials bind path is intentionally NOT exercised: it is tarpitted
 // ~25-30s server-side. The disabled-account path (immediate) is used instead to
@@ -32,10 +32,15 @@ func env(key, fallback string) string {
 
 func newClient(t *testing.T) (*icewarp.Client, string) {
 	t.Helper()
-	endpoint := env("ICEWARP_E2E_URL", "http://icewarp:80/icewarpapi/")
-	email := env("ICEWARP_E2E_ADMIN_EMAIL", "admin@icewarp.local")
-	password := env("ICEWARP_E2E_ADMIN_PASSWORD", "IceWarpDev2026!")
-	domain := env("ICEWARP_E2E_DOMAIN", "icewarp.local")
+	endpoint := env("ICEWARP_URL", "http://icewarp:80/icewarpapi/")
+	email := env("ICEWARP_ADMIN_EMAIL", "admin@icewarp.local")
+	domain := env("ICEWARP_DOMAIN", "icewarp.local")
+	// The admin password has no default — it's the same credential the bridge
+	// uses, so fall back to ICEWARP_ADMIN_PASSWORD (loaded from .env).
+	password := env("ICEWARP_ADMIN_PASSWORD", os.Getenv("ICEWARP_ADMIN_PASSWORD"))
+	if password == "" {
+		t.Skip("set ICEWARP_ADMIN_PASSWORD (e.g. `set -a; source .env; set +a`) to run the IceWarp client e2e")
+	}
 	return icewarp.NewClient(endpoint, email, password), domain
 }
 

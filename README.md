@@ -34,7 +34,7 @@ dev stack):
 | `ICEWARP_URL`            | `http://icewarp:80/icewarpapi/` | admin RPC endpoint                                                 |
 | `ICEWARP_DOMAIN`         | `icewarp.local`                 | mail domain                                                        |
 | `ICEWARP_ADMIN_EMAIL`    | `admin@<ICEWARP_DOMAIN>`        | service account; must be an IceWarp **admin**                      |
-| `ICEWARP_ADMIN_PASSWORD` | `IceWarpDev2026!`               |                                                                    |
+| `ICEWARP_ADMIN_PASSWORD` | *(required)*                    | no default; set it (the dev value is in `.env.example`)            |
 | `LDAP_USER_BASE_DN`      | `ou=people,dc=icewarp,dc=local` | DN users are exposed under                                         |
 | `LOG_LEVEL`              | `info`                          | `debug` \| `info` \| `warn` \| `error`                             |
 | `INTROSPECT_ICEWARP`     | *(off)*                         | a dir (or truthy) dumps raw IceWarp request/response bodies to disk |
@@ -184,11 +184,13 @@ LDAP_E2E_URL=ldap://localhost:3389 \
   go test -tags e2e_ldap -count=1 ./test/e2e/...
 
 # against the bridge with the IceWarp backend (live IceWarp; bind as a real
-# account — the wrong-password test hits IceWarp's ~25-30s tarpit)
+# account — the wrong-password test hits IceWarp's ~25-30s tarpit). Load the
+# dev credentials from .env first so the bridge and the bind share them:
+set -a; source .env; set +a
 go run ./cmd/ldap-bridge &
 LDAP_E2E_URL=ldap://localhost:3389 \
   LDAP_E2E_ADMIN_DN=uid=admin,ou=people,dc=icewarp,dc=local \
-  LDAP_E2E_ADMIN_PASSWORD=IceWarpDev2026! \
+  LDAP_E2E_ADMIN_PASSWORD="$ICEWARP_ADMIN_PASSWORD" \
   go test -tags e2e_ldap -count=1 -timeout 300s ./test/e2e/...
 
 # against the reference OpenLDAP (docker compose up -d ldap)
@@ -201,9 +203,12 @@ LDAP_E2E_URL=ldap://ldap:389 \
 #### 3. IceWarp client e2e — `internal/icewarp/`, tag `e2e_icewarp`
 
 Exercises the IceWarp admin RPC client directly against a live IceWarp instance
-(auth, account CRUD, the `a_vcard` name round-trip). Defaults target the dev stack
-(reachable as `icewarp:80` from the devcontainer); override via `ICEWARP_E2E_*`.
+(auth, account CRUD, the `a_vcard` name round-trip). Connection defaults target
+the dev stack (reachable as `icewarp:80` from the devcontainer), but the admin
+password has no default — load it from `.env` (the suite skips if it's unset).
+Override any of these via `ICEWARP_*`.
 
 ```bash
+set -a; source .env; set +a
 go test -tags e2e_icewarp -count=1 ./internal/icewarp/
 ```

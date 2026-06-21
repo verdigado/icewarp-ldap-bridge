@@ -23,7 +23,7 @@ var envVars = []struct{ name, def, desc string }{
 	{"ICEWARP_URL", "http://icewarp:80/icewarpapi/", "IceWarp admin RPC endpoint"},
 	{"ICEWARP_DOMAIN", "icewarp.local", "mail domain"},
 	{"ICEWARP_ADMIN_EMAIL", "", "service account, must be an IceWarp admin (default: admin@$ICEWARP_DOMAIN)"},
-	{"ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!", "service account password"},
+	{"ICEWARP_ADMIN_PASSWORD", "", "service account password (required; no default — set it, e.g. via .env)"},
 	{"LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local", "DN users are exposed under"},
 	{"LOG_LEVEL", "info", "log level: debug | info | warn | error"},
 	{"INTROSPECT_ICEWARP", "", "dir (or a truthy value) to dump raw IceWarp RPC bodies; off when empty"},
@@ -72,6 +72,10 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 		adminEmail = "admin@" + domain
 	}
 	adminPassword := env("ICEWARP_ADMIN_PASSWORD")
+	if adminPassword == "" {
+		logger.Error("ICEWARP_ADMIN_PASSWORD is required for the IceWarp backend (set it, e.g. via .env, or use --use-in-memory-dummy)")
+		os.Exit(1)
+	}
 
 	opts := []icewarp.Option{icewarp.WithLogger(logger)}
 	if dir := introspectDir(); dir != "" {
