@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"errors"
 	"strings"
 	"sync"
 )
@@ -154,32 +155,145 @@ func inScope(entryDN, baseDN string, scope Scope) bool {
 	return false
 }
 
-// matchFilter implements a deliberately minimal subset of RFC 4515: a single
-// equality "(attr=value)" or presence "(attr=*)" assertion, case-insensitive.
-// Compound (&|!) filters are not supported.
+// matchFilter implements a subset of RFC 4515 sufficient for Keycloak's
+// queries: the boolean operators (&...) (|...) (!...) over leaf assertions that
+// are equality "(attr=value)", presence "(attr=*)" or substring "(attr=a*b*)".
+// Matching is case-insensitive. Unparseable filters match nothing.
 func matchFilter(filter string, e Entry) bool {
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
 		return true
 	}
-	if strings.HasPrefix(filter, "(") && strings.HasSuffix(filter, ")") {
-		filter = filter[1 : len(filter)-1]
+	pred, rest, err := parseFilter(filter)
+	if err != nil || strings.TrimSpace(rest) != "" {
+		return false
 	}
-	attr, val, ok := strings.Cut(filter, "=")
+	return pred(e)
+}
+
+// parseFilter parses one parenthesized filter from the front of s, returning a
+// predicate, the unconsumed remainder, and any parse error.
+func parseFilter(s string) (func(Entry) bool, string, error) {
+	if len(s) == 0 || s[0] != '(' {
+		return nil, s, errors.New("filter: expected '('")
+	}
+	s = s[1:] // consume '('
+	if len(s) == 0 {
+		return nil, s, errors.New("filter: unexpected end")
+	}
+
+	switch s[0] {
+	case '&', '|', '!':
+		op := s[0]
+		s = s[1:]
+		var preds []func(Entry) bool
+		for len(s) > 0 && s[0] == '(' {
+			var p func(Entry) bool
+			var err error
+			p, s, err = parseFilter(s)
+			if err != nil {
+				return nil, s, err
+			}
+			preds = append(preds, p)
+		}
+		if len(s) == 0 || s[0] != ')' {
+			return nil, s, errors.New("filter: expected ')'")
+		}
+		s = s[1:] // consume ')'
+		return combine(op, preds)
+
+	default:
+		end := strings.IndexByte(s, ')')
+		if end < 0 {
+			return nil, s, errors.New("filter: unterminated assertion")
+		}
+		pred := leafPredicate(s[:end])
+		return pred, s[end+1:], nil
+	}
+}
+
+func combine(op byte, preds []func(Entry) bool) (func(Entry) bool, string, error) {
+	switch op {
+	case '&':
+		return func(e Entry) bool {
+			for _, p := range preds {
+				if !p(e) {
+					return false
+				}
+			}
+			return true
+		}, "", nil
+	case '|':
+		return func(e Entry) bool {
+			for _, p := range preds {
+				if p(e) {
+					return true
+				}
+			}
+			return false
+		}, "", nil
+	default: // '!'
+		if len(preds) != 1 {
+			return nil, "", errors.New("filter: '!' takes exactly one filter")
+		}
+		p := preds[0]
+		return func(e Entry) bool { return !p(e) }, "", nil
+	}
+}
+
+// leafPredicate builds a predicate from a leaf assertion like "uid=jdoe",
+// "objectClass=*" (presence) or "uid=jd*" (substring).
+func leafPredicate(leaf string) func(Entry) bool {
+	attr, val, ok := strings.Cut(leaf, "=")
 	if !ok {
-		return false
+		return func(Entry) bool { return false }
 	}
-	vals, present := e.Attributes[strings.ToLower(strings.TrimSpace(attr))]
-	if !present {
-		return false
-	}
-	if strings.TrimSpace(val) == "*" {
-		return true
-	}
-	for _, v := range vals {
-		if strings.EqualFold(v, val) {
+	attr = strings.ToLower(strings.TrimSpace(attr))
+	val = strings.TrimSpace(val)
+
+	return func(e Entry) bool {
+		vals, present := e.Attributes[attr]
+		if !present {
+			return false
+		}
+		if val == "*" { // presence
 			return true
 		}
+		if strings.Contains(val, "*") { // substring
+			parts := strings.Split(val, "*")
+			for _, v := range vals {
+				if substringMatch(parts, v) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, v := range vals { // equality
+			if strings.EqualFold(v, val) {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+}
+
+// substringMatch reports whether v matches the substring pattern given as the
+// pieces between '*' wildcards (parts[0] is the required prefix, parts[last]
+// the required suffix, the rest must appear in order).
+func substringMatch(parts []string, v string) bool {
+	lv := strings.ToLower(v)
+	if !strings.HasPrefix(lv, strings.ToLower(parts[0])) {
+		return false
+	}
+	pos := len(parts[0])
+	for _, part := range parts[1 : len(parts)-1] {
+		lp := strings.ToLower(part)
+		idx := strings.Index(lv[pos:], lp)
+		if idx < 0 {
+			return false
+		}
+		pos += idx + len(lp)
+	}
+	suffix := strings.ToLower(parts[len(parts)-1])
+	return len(lv)-pos >= len(suffix) && strings.HasSuffix(lv, suffix)
 }

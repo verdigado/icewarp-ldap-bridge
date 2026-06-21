@@ -11,6 +11,16 @@ import (
 	"github.com/verdigado/icewarp-ldap-bridge/internal/directory"
 )
 
+// rootDSE is the capability advertisement returned for a Root DSE query. It
+// lists the controls the server actually honors — notably paged results, which
+// Keycloak probes for before deciding whether to page.
+var rootDSE = map[string][]string{
+	"objectClass":          {"top"},
+	"supportedLDAPVersion": {"3"},
+	"supportedControl":     {gldap.ControlTypePaging},
+	"vendorName":           {"IceWarp LDAP Bridge"},
+}
+
 // Server is a gldap-based LDAP server backed by a directory.Directory.
 type Server struct {
 	dir    directory.Directory
@@ -96,13 +106,22 @@ func (s *Server) search(w *gldap.ResponseWriter, r *gldap.Request) {
 	resp := r.NewSearchDoneResponse()
 	defer func() { _ = w.Write(resp) }()
 
-	if !s.isAuthed(r.ConnectionID()) {
-		resp.SetResultCode(gldap.ResultInsufficientAccessRights)
-		return
-	}
 	m, err := r.GetSearchMessage()
 	if err != nil {
 		resp.SetResultCode(gldap.ResultProtocolError)
+		return
+	}
+
+	// The Root DSE (empty base, base scope) advertises server capabilities and
+	// is readable without authentication — clients query it on connect.
+	if m.BaseDN == "" && directory.Scope(m.Scope) == directory.ScopeBaseObject {
+		_ = w.Write(r.NewSearchResponseEntry("", gldap.WithAttributes(rootDSE)))
+		resp.SetResultCode(gldap.ResultSuccess)
+		return
+	}
+
+	if !s.isAuthed(r.ConnectionID()) {
+		resp.SetResultCode(gldap.ResultInsufficientAccessRights)
 		return
 	}
 

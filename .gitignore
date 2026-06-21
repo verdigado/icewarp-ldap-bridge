@@ -7,3 +7,4 @@
 # so the copied files must never be committed — only the README is tracked.
 /.icewarp-ref/*
 !/.icewarp-ref/README.md
+keycloak
