@@ -5,20 +5,19 @@ package main
 import (
 	"flag"
 	"log"
+	"os"
 
 	"github.com/verdigado/icewarp-ldap-bridge/internal/directory"
+	"github.com/verdigado/icewarp-ldap-bridge/internal/icewarp"
 	"github.com/verdigado/icewarp-ldap-bridge/internal/ldapserver"
 )
 
 func main() {
 	addr := flag.String("addr", ":3389", "address to listen on")
+	useMemory := flag.Bool("use-in-memory-dummy", false, "use the in-memory dummy directory backend instead of IceWarp")
 	flag.Parse()
 
-	// The backend is the only piece that will change: today an in-memory
-	// directory, later one backed by the IceWarp REST API. Swapping it is the
-	// only edit needed here.
-	dir := directory.NewMemory()
-	seedDev(dir)
+	dir := buildDirectory(*useMemory)
 
 	srv, err := ldapserver.New(dir)
 	if err != nil {
@@ -29,6 +28,38 @@ func main() {
 	if err := srv.Run(*addr); err != nil {
 		log.Fatalf("run server: %v", err)
 	}
+}
+
+// buildDirectory selects the backend. The default is the IceWarp REST backend,
+// configured from the ICEWARP_* / LDAP_USER_BASE_DN env vars (defaulting to the
+// dev stack). The -memory flag swaps in the in-memory backend with dev fixtures.
+func buildDirectory(useMemory bool) directory.Directory {
+	if useMemory {
+		mem := directory.NewMemory()
+		seedDev(mem)
+		log.Print("backend: in-memory (dev fixtures seeded)")
+		return mem
+	}
+
+	endpoint := getenv("ICEWARP_URL", "http://icewarp:80/icewarpapi/")
+	domain := getenv("ICEWARP_DOMAIN", "icewarp.local")
+	adminEmail := getenv("ICEWARP_ADMIN_EMAIL", "admin@"+domain)
+	adminPassword := getenv("ICEWARP_ADMIN_PASSWORD", "IceWarpDev2026!")
+	userBaseDN := getenv("LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local")
+
+	client := icewarp.NewClient(endpoint, adminEmail, adminPassword)
+	log.Printf("backend: IceWarp (%s, domain %s)", endpoint, domain)
+	return directory.NewIceWarp(client, directory.IceWarpConfig{
+		Domain:     domain,
+		UserBaseDN: userBaseDN,
+	})
+}
+
+func getenv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 // seedDev pre-populates the in-memory backend with the dev fixtures (the org

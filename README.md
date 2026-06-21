@@ -82,16 +82,29 @@ database) — startup import never overwrites an existing realm.
 ## Running the bridge
 
 `cmd/ldap-bridge` is the bridge server: it speaks LDAP to clients and delegates
-to a directory backend.
+to a directory backend. By default it uses the **IceWarp** backend (talking to
+the IceWarp admin RPC API); `--use-in-memory-dummy` swaps in an in-memory dummy
+backend seeded with dev fixtures, for development without a live IceWarp.
 
 ```bash
-go run ./cmd/ldap-bridge             # listens on :3389
-go run ./cmd/ldap-bridge -addr :3391 # custom address
+go run ./cmd/ldap-bridge                       # IceWarp backend, listens on :3389
+go run ./cmd/ldap-bridge --use-in-memory-dummy # in-memory dummy backend
+go run ./cmd/ldap-bridge -addr :3391           # custom address
 
 # or build a binary
 go build -o bin/ldap-bridge ./cmd/ldap-bridge
 ./bin/ldap-bridge
 ```
+
+The IceWarp backend is configured via env vars (defaults target the dev stack):
+
+| Variable                | Default                          |
+| ----------------------- | -------------------------------- |
+| `ICEWARP_URL`           | `http://icewarp:80/icewarpapi/`  |
+| `ICEWARP_DOMAIN`        | `icewarp.local`                  |
+| `ICEWARP_ADMIN_EMAIL`   | `admin@<ICEWARP_DOMAIN>`         |
+| `ICEWARP_ADMIN_PASSWORD`| `IceWarpDev2026!`                |
+| `LDAP_USER_BASE_DN`     | `ou=people,dc=icewarp,dc=local`  |
 
 ## Tests
 
