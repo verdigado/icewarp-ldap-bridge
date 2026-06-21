@@ -251,7 +251,17 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 		case "sn":
 			u.Surname, profileChanged = val, true
 		case "mail":
-			u.Email, profileChanged = val, true
+			// Changing the IceWarp primary address is an account rename: it
+			// changes the uid/DN and the entryUUID, breaking Keycloak's
+			// federation link, and gldap has no ModifyDN route. The bridge
+			// can't honor it, so reject an actual change rather than silently
+			// reporting success. A no-op resend (same value) is ignored so it
+			// doesn't block other edits Keycloak bundles in.
+			if c.Operation != gldap.DeleteAttribute && val != u.Email {
+				s.logger.Warn("rejecting mail change (account rename unsupported)", "dn", m.DN, "from", u.Email, "to", val)
+				resp.SetResultCode(gldap.ResultUnwillingToPerform)
+				return
+			}
 		}
 	}
 
