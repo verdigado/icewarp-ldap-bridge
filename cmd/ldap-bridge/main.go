@@ -70,7 +70,7 @@ func seedDev(repo *memory.Repository) {
 	repo.Seed(users.User{
 		Username:    "admin",
 		DisplayName: "Admin",
-		Surname:     "Admin",
+		LastName:    "Admin",
 		Email:       "admin@icewarp.local",
 		Password:    "password",
 	})

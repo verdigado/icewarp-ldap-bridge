@@ -26,8 +26,8 @@ type User struct {
 	// Username is the unique key (the mailbox local part).
 	Username    string
 	DisplayName string // the human-readable name
-	GivenName   string // first name
-	Surname     string // last name
+	FirstName   string
+	LastName    string
 	MiddleName  string
 	Nickname    string
 	Suffix      string // name suffix, e.g. Jr / III

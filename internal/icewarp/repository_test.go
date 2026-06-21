@@ -102,8 +102,8 @@ func TestRepositoryCreate(t *testing.T) {
 	err := newRepo(mock).Create(context.Background(), users.User{
 		Username:    "jdoe",
 		DisplayName: "John Doe",
-		GivenName:   "John",
-		Surname:     "Doe",
+		FirstName:   "John",
+		LastName:    "Doe",
 		Password:    "pw",
 	})
 	if err != nil {
@@ -158,8 +158,8 @@ func TestRepositoryGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if u.Username != "jdoe" || u.DisplayName != "Johnny D" || u.GivenName != "John" ||
-		u.Surname != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
+	if u.Username != "jdoe" || u.DisplayName != "Johnny D" || u.FirstName != "John" ||
+		u.LastName != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
 		t.Fatalf("get: unexpected user %+v", u)
 	}
 	if u.MiddleName != "Bob" || u.Nickname != "JD" || u.Suffix != "II" || u.Title != "Herr" {
@@ -210,7 +210,7 @@ func TestRepositoryListPrefix(t *testing.T) {
 	if mock.listMask != "j*" {
 		t.Errorf("namemask pushdown: got %q, want %q", mock.listMask, "j*")
 	}
-	if len(list) != 1 || list[0].Username != "jdoe" || list[0].GivenName != "John" || list[0].Surname != "Doe" {
+	if len(list) != 1 || list[0].Username != "jdoe" || list[0].FirstName != "John" || list[0].LastName != "Doe" {
 		t.Fatalf("list: unexpected %+v", list)
 	}
 }
@@ -235,7 +235,7 @@ func TestRepositoryListFillsNamesForAllUsers(t *testing.T) {
 	}
 	// Every user must have its name filled from the card (concurrent fan-out).
 	for _, u := range list {
-		if u.GivenName != "John" || u.Surname != "Doe" || u.DisplayName != "John Doe" {
+		if u.FirstName != "John" || u.LastName != "Doe" || u.DisplayName != "John Doe" {
 			t.Errorf("user %s: names not filled: %+v", u.Username, u)
 		}
 	}
@@ -299,8 +299,8 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
 		DisplayName: "Foo Bar", // unchanged, as Keycloak resends it
-		GivenName:   "John",
-		Surname:     "Doe3", // the only real change
+		FirstName:   "John",
+		LastName:    "Doe3", // the only real change
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -330,8 +330,8 @@ func TestRepositoryUpdateExtraNameFields(t *testing.T) {
 
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:   "jdoe",
-		GivenName:  "John",
-		Surname:    "Doe",
+		FirstName:  "John",
+		LastName:   "Doe",
 		MiddleName: "Bob",
 		Nickname:   "Johnny",
 		Suffix:     "II",
@@ -360,8 +360,8 @@ func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
 		DisplayName: "New Name",
-		GivenName:   "John",
-		Surname:     "Doe",
+		FirstName:   "John",
+		LastName:    "Doe",
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)
@@ -385,8 +385,8 @@ func TestRepositoryUpdateNoChange(t *testing.T) {
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
 		DisplayName: "John Doe",
-		GivenName:   "John",
-		Surname:     "Doe",
+		FirstName:   "John",
+		LastName:    "Doe",
 	})
 	if err != nil {
 		t.Fatalf("update: %v", err)

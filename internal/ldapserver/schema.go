@@ -53,11 +53,11 @@ func (s Schema) attrs(u users.User) map[string][]string {
 	} else {
 		a["cn"] = []string{u.Username} // cn is mandatory for person
 	}
-	if u.GivenName != "" {
-		a["givenname"] = []string{u.GivenName}
+	if u.FirstName != "" {
+		a["givenname"] = []string{u.FirstName}
 	}
-	if u.Surname != "" {
-		a["sn"] = []string{u.Surname}
+	if u.LastName != "" {
+		a["sn"] = []string{u.LastName}
 	}
 	// Optional name parts from the IceWarp card. Emitted only when present;
 	// Keycloak decides via its mappers whether to consume them.
@@ -85,8 +85,8 @@ func userFromAttrs(username string, attrs map[string][]string) users.User {
 	return users.User{
 		Username:    username,
 		DisplayName: first(a["cn"]),
-		GivenName:   first(a["givenname"]),
-		Surname:     first(a["sn"]),
+		FirstName:   first(a["givenname"]),
+		LastName:    first(a["sn"]),
 		MiddleName:  first(a["initials"]),
 		Nickname:    first(a["displayname"]),
 		Suffix:      first(a["generationqualifier"]),

@@ -97,7 +97,7 @@ func TestIntrospectWritesRedactedFile(t *testing.T) {
 func TestIntrospectDisabledByDefault(t *testing.T) {
 	dir := t.TempDir()
 	c := NewClient("http://x/", "admin@x", "pw") // no WithIntrospection
-	c.introspectDir = "" // explicit: disabled
+	c.introspectDir = ""                         // explicit: disabled
 	c.introspect(time.Now(), "authenticate", "req", []byte("x"))
 
 	entries, _ := os.ReadDir(dir)

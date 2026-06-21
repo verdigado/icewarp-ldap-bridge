@@ -247,9 +247,9 @@ func (s *Server) modify(w *gldap.ResponseWriter, r *gldap.Request) {
 		case "cn":
 			u.DisplayName, profileChanged = val, true
 		case "givenname":
-			u.GivenName, profileChanged = val, true
+			u.FirstName, profileChanged = val, true
 		case "sn":
-			u.Surname, profileChanged = val, true
+			u.LastName, profileChanged = val, true
 		case "initials":
 			u.MiddleName, profileChanged = val, true
 		case "displayname":

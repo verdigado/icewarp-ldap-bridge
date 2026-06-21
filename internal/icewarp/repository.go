@@ -165,8 +165,8 @@ func (r *Repository) Create(ctx context.Context, u users.User) error {
 		if err != nil {
 			return mapRepoError(err)
 		}
-		setIfNonEmpty(&card, cardFirstName, u.GivenName)
-		setIfNonEmpty(&card, cardLastName, u.Surname)
+		setIfNonEmpty(&card, cardFirstName, u.FirstName)
+		setIfNonEmpty(&card, cardLastName, u.LastName)
 		setIfNonEmpty(&card, cardMiddleName, u.MiddleName)
 		setIfNonEmpty(&card, cardNickname, u.Nickname)
 		setIfNonEmpty(&card, cardSuffix, u.Suffix)
@@ -209,8 +209,8 @@ func (r *Repository) Update(ctx context.Context, u users.User) error {
 			cardChanged = true
 		}
 	}
-	set(cardFirstName, u.GivenName)
-	set(cardLastName, u.Surname)
+	set(cardFirstName, u.FirstName)
+	set(cardLastName, u.LastName)
 	set(cardMiddleName, u.MiddleName)
 	set(cardNickname, u.Nickname)
 	set(cardSuffix, u.Suffix)
@@ -320,8 +320,8 @@ const (
 // cardToUser copies the card's structured-name fields onto u. DisplayName is
 // handled separately by the caller (fileas, with a fallback).
 func cardToUser(u *users.User, card AccountCard) {
-	u.GivenName = card.Get(cardFirstName)
-	u.Surname = card.Get(cardLastName)
+	u.FirstName = card.Get(cardFirstName)
+	u.LastName = card.Get(cardLastName)
 	u.MiddleName = card.Get(cardMiddleName)
 	u.Nickname = card.Get(cardNickname)
 	u.Suffix = card.Get(cardSuffix)
@@ -330,7 +330,7 @@ func cardToUser(u *users.User, card AccountCard) {
 
 // hasCardName reports whether u carries any name field that lives in the card.
 func hasCardName(u users.User) bool {
-	return u.GivenName != "" || u.Surname != "" || u.MiddleName != "" ||
+	return u.FirstName != "" || u.LastName != "" || u.MiddleName != "" ||
 		u.Nickname != "" || u.Suffix != "" || u.Title != "" || u.DisplayName != ""
 }
 
