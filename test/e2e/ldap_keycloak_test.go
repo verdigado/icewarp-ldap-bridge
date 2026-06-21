@@ -156,6 +156,32 @@ func TestSearchUsers(t *testing.T) {
 	}
 }
 
+// TestSearchKeycloakUserLookup reproduces the filter the Keycloak admin console
+// builds when searching users: an OR over the mapped attributes (uid/mail/cn/sn)
+// ANDed with objectClass assertions. The nested compound followed by sibling
+// leaves is the shape that must parse correctly.
+func TestSearchKeycloakUserLookup(t *testing.T) {
+	cfg := loadConfig()
+	conn := dialAndBind(t, cfg)
+	defer conn.Close()
+
+	dn := addUser(t, conn, cfg.UserBaseDN, "e2e-kc", "e2e-kc@icewarp.local", "")
+
+	const filter = "(&(|(uid=e2e-kc*)(mail=e2e-kc*)(cn=e2e-kc*)(sn=e2e-kc*))" +
+		"(objectClass=inetOrgPerson)(objectClass=organizationalPerson))"
+	req := ldap.NewSearchRequest(
+		cfg.UserBaseDN, ldap.ScopeSingleLevel, ldap.NeverDerefAliases, 0, 0, false,
+		filter, []string{"uid"}, nil,
+	)
+	res, err := conn.Search(req)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].DN != dn {
+		t.Fatalf("keycloak-style lookup: got %d entries %v, want 1 (%s)", len(res.Entries), dns(res), dn)
+	}
+}
+
 // TestPagedSearch covers LDAPOperationManager.searchPaginated: a paged search
 // (PagedResultsControl) must return the full result set across pages.
 func TestPagedSearch(t *testing.T) {

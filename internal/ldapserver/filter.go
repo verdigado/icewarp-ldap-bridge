@@ -82,8 +82,9 @@ func parseFilter(s string) (predicate, string, error) {
 		if len(s) == 0 || s[0] != ')' {
 			return nil, s, errors.New("filter: expected ')'")
 		}
-		s = s[1:]
-		return combine(op, preds)
+		s = s[1:] // consume ')'
+		pred, err := combine(op, preds)
+		return pred, s, err // propagate the remaining input, not ""
 
 	default:
 		end := strings.IndexByte(s, ')')
@@ -94,7 +95,7 @@ func parseFilter(s string) (predicate, string, error) {
 	}
 }
 
-func combine(op byte, preds []predicate) (predicate, string, error) {
+func combine(op byte, preds []predicate) (predicate, error) {
 	switch op {
 	case '&':
 		return func(a map[string][]string) bool {
@@ -104,7 +105,7 @@ func combine(op byte, preds []predicate) (predicate, string, error) {
 				}
 			}
 			return true
-		}, "", nil
+		}, nil
 	case '|':
 		return func(a map[string][]string) bool {
 			for _, p := range preds {
@@ -113,13 +114,13 @@ func combine(op byte, preds []predicate) (predicate, string, error) {
 				}
 			}
 			return false
-		}, "", nil
+		}, nil
 	default: // '!'
 		if len(preds) != 1 {
-			return nil, "", errors.New("filter: '!' takes exactly one filter")
+			return nil, errors.New("filter: '!' takes exactly one filter")
 		}
 		p := preds[0]
-		return func(a map[string][]string) bool { return !p(a) }, "", nil
+		return func(a map[string][]string) bool { return !p(a) }, nil
 	}
 }
 
