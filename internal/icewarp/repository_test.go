@@ -208,6 +208,82 @@ func TestRepositoryAuthenticate(t *testing.T) {
 	}
 }
 
+// TestRepositoryUpdateSurnameOnly is the regression for the Keycloak lastName
+// edit: only the surname changes, and the (stale) display name Keycloak echoes
+// back must not be rewritten — otherwise IceWarp's u_name<->a_name coupling
+// reverts the surname.
+func TestRepositoryUpdateSurnameOnly(t *testing.T) {
+	mock := &mockClient{getProps: Properties{
+		"u_name":            {Class: "TPropertyString", Val: "John Doe2"},
+		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe2"},
+		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+	}}
+
+	err := newRepo(mock).Update(context.Background(), users.User{
+		Username:    "jdoe",
+		DisplayName: "John Doe2", // unchanged, as Keycloak resends it
+		GivenName:   "John",
+		Surname:     "Doe3", // the only real change
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if v, ok := propByName(mock.setProps, "a_name"); !ok || v.given != "John" || v.surname != "Doe3" {
+		t.Errorf("a_name prop: got %+v (present=%v), want John/Doe3", v, ok)
+	}
+	if _, ok := propByName(mock.setProps, "u_name"); ok {
+		t.Error("u_name must not be written when only the surname changed (avoids clobbering a_name)")
+	}
+}
+
+// TestRepositoryUpdateDisplayNameOnly is the converse: a genuine display-name
+// change is written even though given/surname are unchanged.
+func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
+	mock := &mockClient{getProps: Properties{
+		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
+		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
+		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+	}}
+
+	err := newRepo(mock).Update(context.Background(), users.User{
+		Username:    "jdoe",
+		DisplayName: "Johnny D",
+		GivenName:   "John",
+		Surname:     "Doe",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	assertStringProp(t, mock.setProps, "u_name", "Johnny D")
+	if _, ok := propByName(mock.setProps, "a_name"); ok {
+		t.Error("a_name must not be written when given/surname are unchanged")
+	}
+}
+
+// TestRepositoryUpdateNoChange writes nothing when nothing changed.
+func TestRepositoryUpdateNoChange(t *testing.T) {
+	mock := &mockClient{getProps: Properties{
+		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
+		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
+		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+	}}
+
+	err := newRepo(mock).Update(context.Background(), users.User{
+		Username:    "jdoe",
+		DisplayName: "John Doe",
+		GivenName:   "John",
+		Surname:     "Doe",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if mock.setProps != nil {
+		t.Errorf("no-op update must not call SetAccountProperties, got %+v", mock.setProps)
+	}
+}
+
 func TestRepositorySetPassword(t *testing.T) {
 	mock := &mockClient{}
 	if err := newRepo(mock).SetPassword(context.Background(), "jdoe", "new"); err != nil {

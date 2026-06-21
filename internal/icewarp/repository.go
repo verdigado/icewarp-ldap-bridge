@@ -147,16 +147,33 @@ func (r *Repository) Update(ctx context.Context, u users.User) error {
 	ctx, cancel := context.WithTimeout(ctx, repoOpTimeout)
 	defer cancel()
 
-	disabled := "0"
-	if u.Disabled {
-		disabled = "1"
+	// Read the current account and write only the properties that changed.
+	// IceWarp couples a_name and u_name: writing a_name (given/surname)
+	// recomposes u_name into "Given Family" (see docs/icewarp-api.md). So
+	// always rewriting u_name with the display name — which Keycloak echoes
+	// back unchanged (and stale) on every modify, even when only sn changed —
+	// would clobber the new given/surname. Writing just the diff avoids that.
+	cur, err := r.fetch(ctx, u.Username)
+	if err != nil {
+		return err // fetch already maps account_invalid to users.ErrNotFound
 	}
-	props := []WriteProperty{
-		AccountNameProperty("a_name", u.GivenName, u.Surname),
-		StringProperty("u_accountdisabled", disabled),
+
+	var props []WriteProperty
+	if u.GivenName != cur.GivenName || u.Surname != cur.Surname {
+		props = append(props, AccountNameProperty("a_name", u.GivenName, u.Surname))
 	}
-	if u.DisplayName != "" {
+	if u.DisplayName != "" && u.DisplayName != cur.DisplayName {
 		props = append(props, StringProperty("u_name", u.DisplayName))
+	}
+	if u.Disabled != cur.Disabled {
+		disabled := "0"
+		if u.Disabled {
+			disabled = "1"
+		}
+		props = append(props, StringProperty("u_accountdisabled", disabled))
+	}
+	if len(props) == 0 {
+		return nil
 	}
 	if err := r.client.SetAccountProperties(ctx, r.email(u.Username), props...); err != nil {
 		return mapRepoError(err)
