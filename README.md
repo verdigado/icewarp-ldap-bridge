@@ -82,9 +82,10 @@ database) — startup import never overwrites an existing realm.
 ## Running the bridge
 
 `cmd/ldap-bridge` is the bridge server: it speaks LDAP to clients and delegates
-to a directory backend. By default it uses the **IceWarp** backend (talking to
-the IceWarp admin RPC API); `--use-in-memory-dummy` swaps in an in-memory dummy
-backend seeded with dev fixtures, for development without a live IceWarp.
+to a user repository (`internal/users.Repository`). By default it uses the
+**IceWarp** backend (talking to the IceWarp admin RPC API);
+`--use-in-memory-dummy` swaps in an in-memory backend seeded with a dev admin,
+for development without a live IceWarp.
 
 ```bash
 go run ./cmd/ldap-bridge                       # IceWarp backend, listens on :3389
@@ -106,6 +107,36 @@ The IceWarp backend is configured via env vars (defaults target the dev stack):
 | `ICEWARP_ADMIN_PASSWORD`| `IceWarpDev2026!`                |
 | `LDAP_USER_BASE_DN`     | `ou=people,dc=icewarp,dc=local`  |
 
+## LDAP schema
+
+The bridge serves a small, fixed schema: **users only** (no groups, no container
+entries), all directly under `LDAP_USER_BASE_DN`. The schema is owned by the
+`ldapserver` layer (`Schema` + `filter.go`); the backends never see it — they
+store and return `users.User` values.
+
+Each user is presented as one entry:
+
+- **DN:** `uid=<username>,<LDAP_USER_BASE_DN>` (e.g.
+  `uid=jdoe,ou=people,dc=icewarp,dc=local`). The `uid` RDN is the key; on the
+  IceWarp backend it is the mailbox local part.
+- **objectClass:** `top`, `person`, `organizationalPerson`, `inetOrgPerson`.
+- **Attributes:**
+
+  | LDAP attribute | meaning                | IceWarp account property |
+  | -------------- | ---------------------- | ------------------------ |
+  | `uid`          | username (RDN)         | `u_mailbox`              |
+  | `cn`           | display name (falls back to `uid`) | `u_name`     |
+  | `givenName`    | given name             | `a_name` (given)         |
+  | `sn`           | surname                | `a_name` (surname)       |
+  | `mail`         | email (`<username>@<domain>`) | derived           |
+  | `userPassword` | write-only (bind / set) | `getauthtoken` / `setaccountpassword` |
+
+Operations: **bind** (validate a user's password by binding as their DN),
+**search** (RFC 4515 filters — boolean, equality, presence, substring — over the
+attributes above; the server post-filters in Go), **add/modify/delete**, and a
+**Root DSE** advertising paged results. ModifyDN/rename and Compare are not
+supported (the underlying `gldap` server has no routes for them).
+
 ## Tests
 
 End-to-end tests live in `test/e2e/` and run against a live LDAP server. They
@@ -119,6 +150,30 @@ scripts/e2e-test.sh                 # whole suite
 scripts/e2e-test.sh -run TestBind   # a single test (extra args pass through)
 ```
 
-They default to the dev stack and read `LDAP_E2E_*` overrides from `.env`; see
-`test/e2e/config_test.go` for the variables. To target a locally-run bridge,
-set `LDAP_E2E_URL=ldap://localhost:3389`.
+They default to the dev stack (real OpenLDAP) and read `LDAP_E2E_*` overrides
+from `.env`; see `test/e2e/config_test.go` for the variables.
+
+Because all LDAP behaviour lives in the server, the **same suite runs against
+the bridge with either backend** — point `LDAP_E2E_URL` at the running bridge.
+The bind account must be a user DN under the base DN (`uid=admin,ou=people,…`,
+not at the root):
+
+```bash
+# against the bridge using the in-memory backend (seeded admin / "password")
+go run ./cmd/ldap-bridge --use-in-memory-dummy &
+LDAP_E2E_URL=ldap://localhost:3389 \
+  LDAP_E2E_ADMIN_DN=uid=admin,ou=people,dc=icewarp,dc=local \
+  LDAP_E2E_ADMIN_PASSWORD=password \
+  go test -tags e2e -count=1 ./test/e2e/...
+
+# against the bridge using the IceWarp backend (live IceWarp; bind as a real
+# account — the wrong-password test hits IceWarp's ~25-30s tarpit)
+go run ./cmd/ldap-bridge &
+LDAP_E2E_URL=ldap://localhost:3389 \
+  LDAP_E2E_ADMIN_DN=uid=admin,ou=people,dc=icewarp,dc=local \
+  LDAP_E2E_ADMIN_PASSWORD=IceWarpDev2026! \
+  go test -tags e2e -count=1 -timeout 300s ./test/e2e/...
+```
+
+The IceWarp client and repository have their own e2e tests under
+`internal/icewarp/`, run against the live instance via `ICEWARP_E2E_*` vars.
