@@ -60,6 +60,49 @@ func StringListProperty(propName string, items ...string) WriteProperty {
 	return WriteProperty{propName, propertyValue{class: "TPropertyStringList", list: items}}
 }
 
+// cardProperty builds a TAccountCard write item that re-sends the whole card.
+func cardProperty(propName string, card AccountCard) WriteProperty {
+	return WriteProperty{propName, propertyValue{class: "TAccountCard", card: card.fields}}
+}
+
+// AccountCard is the value of the a_vcard (TAccountCard) property: the account's
+// structured name and full contact card. IceWarp's admin UI keeps the name
+// fields here (firstname/lastname/fileas/nickname/…), not in a_name/u_name, and
+// rewrites the entire card on every save. Callers do the same — read it with
+// Client.GetAccountCard, change fields with Set, write it back with
+// Client.SetAccountCard — so unmanaged fields survive the round-trip.
+type AccountCard struct {
+	fields []cardField
+}
+
+// cardField is one child element of <propertyval>, decoded via ",any" so the
+// whole card round-trips regardless of which fields a server version sends.
+type cardField struct {
+	XMLName xml.Name
+	Value   string `xml:",chardata"`
+}
+
+// Get returns the named field's value (empty if absent).
+func (c AccountCard) Get(name string) string {
+	for _, f := range c.fields {
+		if f.XMLName.Local == name {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+// Set updates the named field, appending it if the card doesn't carry it yet.
+func (c *AccountCard) Set(name, value string) {
+	for i := range c.fields {
+		if c.fields[i].XMLName.Local == name {
+			c.fields[i].Value = value
+			return
+		}
+	}
+	c.fields = append(c.fields, cardField{XMLName: xml.Name{Local: name}, Value: value})
+}
+
 // --- request param structs (each marshals to <commandparams>) ---
 
 type authParams struct {
@@ -159,6 +202,7 @@ type propertyValue struct {
 	given   string
 	surname string
 	list    []string
+	card    []cardField
 }
 
 func (p propertyValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
@@ -192,6 +236,14 @@ func (p propertyValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		}
 		if err := e.EncodeToken(xml.EndElement{Name: val.Name}); err != nil {
 			return err
+		}
+	case "TAccountCard":
+		// Emit every field of the card in its original order, so a written card
+		// round-trips the fields we don't manage (nickname, addresses, …).
+		for _, f := range p.card {
+			if err := encodeText(e, f.XMLName.Local, f.Value); err != nil {
+				return err
+			}
 		}
 	}
 	return e.EncodeToken(xml.EndElement{Name: start.Name})
@@ -232,6 +284,18 @@ type listResult struct {
 type propsResult struct {
 	XMLName xml.Name       `xml:"result"`
 	Items   []propRespItem `xml:"item"`
+}
+
+// cardResult decodes a getaccountproperties response that asked for a_vcard. The
+// card's fields are captured generically (",any") so the full card round-trips.
+type cardResult struct {
+	XMLName xml.Name `xml:"result"`
+	Item    struct {
+		Val struct {
+			Class  string      `xml:"classname"`
+			Fields []cardField `xml:",any"`
+		} `xml:"propertyval"`
+	} `xml:"item"`
 }
 
 type propRespItem struct {

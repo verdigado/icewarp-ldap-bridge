@@ -1,12 +1,60 @@
 package icewarp
 
 import (
+	"encoding/xml"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// TestAccountCardRoundTrip decodes a real a_vcard response, edits one name
+// field, and re-marshals it — verifying the structured name is read/written and
+// every other field (managed or not) round-trips, matching IceWarp's UI.
+func TestAccountCardRoundTrip(t *testing.T) {
+	const resp = `<result>
+  <item>
+    <apiproperty><propname>a_vcard</propname></apiproperty>
+    <propertyval>
+      <classname>TAccountCard</classname>
+      <firstname>John1</firstname>
+      <lastname>Doe1</lastname>
+      <middlename/>
+      <nickname>Spitzname</nickname>
+      <fileas>Foo Bar</fileas>
+    </propertyval>
+    <propertyright>2</propertyright>
+  </item>
+</result>`
+
+	var res cardResult
+	if err := xml.Unmarshal([]byte(resp), &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	card := AccountCard{fields: res.Item.Val.Fields}
+	if card.Get("firstname") != "John1" || card.Get("lastname") != "Doe1" || card.Get("nickname") != "Spitzname" {
+		t.Fatalf("decoded card: %+v", card.fields)
+	}
+
+	card.Set("lastname", "Doe3") // edit one field
+
+	out, err := xml.Marshal(writeItem{PropName: "a_vcard", Value: cardProperty("a_vcard", card).value})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, want := range []string{
+		"<classname>TAccountCard</classname>",
+		"<firstname>John1</firstname>",
+		"<lastname>Doe3</lastname>",      // edited
+		"<nickname>Spitzname</nickname>", // unmanaged, preserved
+		"<fileas>Foo Bar</fileas>",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("marshalled card missing %q in:\n%s", want, out)
+		}
+	}
+}
 
 func TestRedactPasswords(t *testing.T) {
 	in := []byte(`<commandparams><password>s3cret</password><email>a@b</email></commandparams>`)

@@ -117,6 +117,29 @@ func (c *Client) GetAccountProperties(ctx context.Context, email string, props .
 	return out, nil
 }
 
+// GetAccountCard reads the a_vcard (TAccountCard) property — the account's
+// structured name and full contact card. The whole card is returned so callers
+// can change a few fields and write it back without dropping the rest.
+func (c *Client) GetAccountCard(ctx context.Context, email string) (AccountCard, error) {
+	var res cardResult
+	err := c.sessionCall(ctx, "getaccountproperties", getPropsParams{
+		Email: email,
+		List:  propNameList{Items: []propNameItem{{PropName: "a_vcard"}}},
+	}, &res)
+	if err != nil {
+		return AccountCard{}, err
+	}
+	return AccountCard{fields: res.Item.Val.Fields}, nil
+}
+
+// SetAccountCard writes the whole a_vcard card back (read-modify-write). IceWarp
+// re-sends every card field on save, so a partial write would blank the fields
+// it omits; always pass a card read via GetAccountCard with only the wanted
+// fields changed.
+func (c *Client) SetAccountCard(ctx context.Context, email string, card AccountCard) error {
+	return c.SetAccountProperties(ctx, email, cardProperty("a_vcard", card))
+}
+
 // SetAccountProperties writes properties to an account. A no-op write (setting
 // an unchanged value) still succeeds; an unknown property name makes the server
 // report nothing-applied, surfaced here as an error.

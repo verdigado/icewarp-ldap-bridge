@@ -22,10 +22,12 @@ const (
 type accountAPI interface {
 	GetAuthToken(ctx context.Context, email, password string) (*AuthToken, error)
 	GetAccountProperties(ctx context.Context, email string, props ...string) (Properties, error)
+	GetAccountCard(ctx context.Context, email string) (AccountCard, error)
 	ListAccounts(ctx context.Context, domain, nameMask string, offset, count int) ([]Account, int, error)
 	CreateAccount(ctx context.Context, domain string, props ...WriteProperty) error
 	SetAccountPassword(ctx context.Context, email, password string, ignorePolicy bool) error
 	SetAccountProperties(ctx context.Context, email string, props ...WriteProperty) error
+	SetAccountCard(ctx context.Context, email string, card AccountCard) error
 	DeleteAccounts(ctx context.Context, domain string, emails ...string) error
 }
 
@@ -99,14 +101,15 @@ func (r *Repository) List(ctx context.Context, q users.Query) ([]users.User, err
 		username := localPart(a.Email)
 		u := users.User{
 			Username:    username,
-			DisplayName: a.Name,
+			DisplayName: a.Name, // u_name; overridden by the card's fileas below
 			Email:       a.Email,
 			Disabled:    a.Disabled(),
 		}
-		// IceWarp's list omits given/surname; fetch them per user.
-		if p, err := r.client.GetAccountProperties(ctx, a.Email, "a_name"); err == nil {
-			u.GivenName = p["a_name"].Name
-			u.Surname = p["a_name"].Surname
+		// The list omits the structured name; read it from the per-user card.
+		if card, err := r.client.GetAccountCard(ctx, a.Email); err == nil {
+			u.GivenName = card.Get(cardFirstName)
+			u.Surname = card.Get(cardLastName)
+			u.DisplayName = cardDisplayName(card, a.Name)
 		}
 		out = append(out, u)
 	}
@@ -124,11 +127,24 @@ func (r *Repository) Create(ctx context.Context, u users.User) error {
 	if u.DisplayName != "" {
 		props = append(props, StringProperty("u_name", u.DisplayName))
 	}
-	if u.GivenName != "" || u.Surname != "" {
-		props = append(props, AccountNameProperty("a_name", u.GivenName, u.Surname))
-	}
 	if err := r.client.CreateAccount(ctx, r.domain, props...); err != nil {
 		return mapRepoError(err)
+	}
+	// The structured name lives in the a_vcard card; set it after the account
+	// exists (read-modify-write so we don't clobber server-initialised fields).
+	if u.GivenName != "" || u.Surname != "" || u.DisplayName != "" {
+		card, err := r.client.GetAccountCard(ctx, r.email(u.Username))
+		if err != nil {
+			return mapRepoError(err)
+		}
+		card.Set(cardFirstName, u.GivenName)
+		card.Set(cardLastName, u.Surname)
+		if u.DisplayName != "" {
+			card.Set(cardFileAs, u.DisplayName)
+		}
+		if err := r.client.SetAccountCard(ctx, r.email(u.Username), card); err != nil {
+			return mapRepoError(err)
+		}
 	}
 	if u.Password != "" {
 		if err := r.client.SetAccountPassword(ctx, r.email(u.Username), u.Password, true); err != nil {
@@ -147,36 +163,47 @@ func (r *Repository) Update(ctx context.Context, u users.User) error {
 	ctx, cancel := context.WithTimeout(ctx, repoOpTimeout)
 	defer cancel()
 
-	// Read the current account and write only the properties that changed.
-	// IceWarp couples a_name and u_name: writing a_name (given/surname)
-	// recomposes u_name into "Given Family" (see docs/icewarp-api.md). So
-	// always rewriting u_name with the display name — which Keycloak echoes
-	// back unchanged (and stale) on every modify, even when only sn changed —
-	// would clobber the new given/surname. Writing just the diff avoids that.
-	cur, err := r.fetch(ctx, u.Username)
+	email := r.email(u.Username)
+
+	// Names live in the a_vcard card. Read it, change only the fields we map,
+	// and write the whole card back so unmanaged fields (nickname, addresses,
+	// …) survive — IceWarp's own UI does the same.
+	card, err := r.client.GetAccountCard(ctx, email)
 	if err != nil {
-		return err // fetch already maps account_invalid to users.ErrNotFound
+		return mapRepoError(err)
+	}
+	cardChanged := false
+	if u.GivenName != card.Get(cardFirstName) {
+		card.Set(cardFirstName, u.GivenName)
+		cardChanged = true
+	}
+	if u.Surname != card.Get(cardLastName) {
+		card.Set(cardLastName, u.Surname)
+		cardChanged = true
+	}
+	if u.DisplayName != "" && u.DisplayName != card.Get(cardFileAs) {
+		card.Set(cardFileAs, u.DisplayName)
+		cardChanged = true
+	}
+	if cardChanged {
+		if err := r.client.SetAccountCard(ctx, email, card); err != nil {
+			return mapRepoError(err)
+		}
 	}
 
-	var props []WriteProperty
-	if u.GivenName != cur.GivenName || u.Surname != cur.Surname {
-		props = append(props, AccountNameProperty("a_name", u.GivenName, u.Surname))
+	// The disabled flag is a plain account property, independent of the card.
+	props, err := r.client.GetAccountProperties(ctx, email, "u_accountdisabled")
+	if err != nil {
+		return mapRepoError(err)
 	}
-	if u.DisplayName != "" && u.DisplayName != cur.DisplayName {
-		props = append(props, StringProperty("u_name", u.DisplayName))
-	}
-	if u.Disabled != cur.Disabled {
+	if (props["u_accountdisabled"].Val == "1") != u.Disabled {
 		disabled := "0"
 		if u.Disabled {
 			disabled = "1"
 		}
-		props = append(props, StringProperty("u_accountdisabled", disabled))
-	}
-	if len(props) == 0 {
-		return nil
-	}
-	if err := r.client.SetAccountProperties(ctx, r.email(u.Username), props...); err != nil {
-		return mapRepoError(err)
+		if err := r.client.SetAccountProperties(ctx, email, StringProperty("u_accountdisabled", disabled)); err != nil {
+			return mapRepoError(err)
+		}
 	}
 	return nil
 }
@@ -200,18 +227,24 @@ func (r *Repository) Delete(ctx context.Context, username string) error {
 }
 
 // fetch reads a user's properties without applying its own timeout (the caller
-// sets one).
+// sets one). The structured name lives in the a_vcard card (what the IceWarp
+// admin UI edits); u_name is only a fallback display name.
 func (r *Repository) fetch(ctx context.Context, username string) (users.User, error) {
-	props, err := r.client.GetAccountProperties(ctx, r.email(username), "u_name", "a_name", "u_accountdisabled")
+	email := r.email(username)
+	card, err := r.client.GetAccountCard(ctx, email)
+	if err != nil {
+		return users.User{}, mapRepoError(err)
+	}
+	props, err := r.client.GetAccountProperties(ctx, email, "u_name", "u_accountdisabled")
 	if err != nil {
 		return users.User{}, mapRepoError(err)
 	}
 	return users.User{
 		Username:    username,
-		DisplayName: props["u_name"].Val,
-		GivenName:   props["a_name"].Name,
-		Surname:     props["a_name"].Surname,
-		Email:       r.email(username),
+		DisplayName: cardDisplayName(card, props["u_name"].Val),
+		GivenName:   card.Get(cardFirstName),
+		Surname:     card.Get(cardLastName),
+		Email:       email,
 		Disabled:    props["u_accountdisabled"].Val == "1",
 	}, nil
 }
@@ -235,6 +268,23 @@ func (r *Repository) listAll(ctx context.Context, mask string) ([]Account, error
 func localPart(email string) string {
 	local, _, _ := strings.Cut(email, "@")
 	return local
+}
+
+// a_vcard (TAccountCard) field names the bridge maps onto LDAP attributes:
+// firstname -> givenName, lastname -> sn, fileas ("Display as") -> cn.
+const (
+	cardFirstName = "firstname"
+	cardLastName  = "lastname"
+	cardFileAs    = "fileas"
+)
+
+// cardDisplayName picks the account's display name: the card's "Display as"
+// (fileas) field, falling back to u_name when it is empty.
+func cardDisplayName(card AccountCard, uName string) string {
+	if fa := card.Get(cardFileAs); fa != "" {
+		return fa
+	}
+	return uName
 }
 
 // mapRepoError translates IceWarp API errors into users sentinel errors.

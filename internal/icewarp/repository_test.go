@@ -34,6 +34,12 @@ type mockClient struct {
 	setEmail string
 	setProps []WriteProperty
 
+	getCard    AccountCard
+	getCardErr error
+
+	setCardEmail string
+	setCard      AccountCard
+
 	deleteDomain string
 	deleteEmails []string
 }
@@ -73,6 +79,15 @@ func (m *mockClient) SetAccountProperties(_ context.Context, email string, props
 	return nil
 }
 
+func (m *mockClient) GetAccountCard(_ context.Context, _ string) (AccountCard, error) {
+	return m.getCard, m.getCardErr
+}
+
+func (m *mockClient) SetAccountCard(_ context.Context, email string, card AccountCard) error {
+	m.setCardEmail, m.setCard = email, card
+	return nil
+}
+
 func (m *mockClient) DeleteAccounts(_ context.Context, domain string, emails ...string) error {
 	m.deleteDomain, m.deleteEmails = domain, emails
 	return nil
@@ -101,8 +116,13 @@ func TestRepositoryCreate(t *testing.T) {
 	assertStringProp(t, mock.createProps, "u_mailbox", "jdoe")
 	assertStringProp(t, mock.createProps, "u_type", "0")
 	assertStringProp(t, mock.createProps, "u_name", "John Doe")
-	if v, ok := propByName(mock.createProps, "a_name"); !ok || v.given != "John" || v.surname != "Doe" {
-		t.Errorf("a_name prop: got %+v (present=%v)", v, ok)
+
+	// The structured name is written to the a_vcard card, not a_name.
+	if mock.setCardEmail != "jdoe@icewarp.local" {
+		t.Errorf("card write email: got %q", mock.setCardEmail)
+	}
+	if g, s, f := mock.setCard.Get("firstname"), mock.setCard.Get("lastname"), mock.setCard.Get("fileas"); g != "John" || s != "Doe" || f != "John Doe" {
+		t.Errorf("card name: firstname=%q lastname=%q fileas=%q", g, s, f)
 	}
 
 	// Password goes through the dedicated command, with policy bypassed.
@@ -122,17 +142,21 @@ func TestRepositoryCreateWithoutPassword(t *testing.T) {
 }
 
 func TestRepositoryGet(t *testing.T) {
-	mock := &mockClient{getProps: Properties{
-		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
-		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
-		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
-	}}
+	// Name comes from the a_vcard card; fileas ("Display as") is the display
+	// name, falling back to u_name only when fileas is empty.
+	mock := &mockClient{
+		getCard: makeCard("firstname", "John", "lastname", "Doe", "fileas", "Johnny D"),
+		getProps: Properties{
+			"u_name":            {Class: "TPropertyString", Val: "John Doe"},
+			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+		},
+	}
 
 	u, err := newRepo(mock).Get(context.Background(), "jdoe")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if u.Username != "jdoe" || u.DisplayName != "John Doe" || u.GivenName != "John" ||
+	if u.Username != "jdoe" || u.DisplayName != "Johnny D" || u.GivenName != "John" ||
 		u.Surname != "Doe" || u.Email != "jdoe@icewarp.local" || u.Disabled {
 		t.Fatalf("get: unexpected user %+v", u)
 	}
@@ -141,8 +165,22 @@ func TestRepositoryGet(t *testing.T) {
 	}
 }
 
+func TestRepositoryGetDisplayNameFallsBackToUName(t *testing.T) {
+	mock := &mockClient{
+		getCard:  makeCard("firstname", "John", "lastname", "Doe"), // no fileas
+		getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}},
+	}
+	u, err := newRepo(mock).Get(context.Background(), "jdoe")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if u.DisplayName != "John Doe" {
+		t.Errorf("display name fallback: got %q, want u_name %q", u.DisplayName, "John Doe")
+	}
+}
+
 func TestRepositoryGetNotFound(t *testing.T) {
-	mock := &mockClient{getErr: &APIError{UID: "account_invalid"}}
+	mock := &mockClient{getCardErr: &APIError{UID: "account_invalid"}}
 	if _, err := newRepo(mock).Get(context.Background(), "ghost"); !errors.Is(err, users.ErrNotFound) {
 		t.Fatalf("get missing: got %v, want ErrNotFound", err)
 	}
@@ -155,7 +193,7 @@ func TestRepositoryListPrefix(t *testing.T) {
 			{Name: "Front Desk", Email: "desk@icewarp.local", AccountType: 7}, // not a user
 		},
 		listTotal: 2,
-		getProps:  Properties{"a_name": {Class: "TAccountName", Name: "John", Surname: "Doe"}},
+		getCard:   makeCard("firstname", "John", "lastname", "Doe"),
 	}
 
 	list, err := newRepo(mock).List(context.Background(), users.Query{UsernamePrefix: "j"})
@@ -171,7 +209,10 @@ func TestRepositoryListPrefix(t *testing.T) {
 }
 
 func TestRepositoryListExactUsesGet(t *testing.T) {
-	mock := &mockClient{getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}}}
+	mock := &mockClient{
+		getCard:  makeCard("firstname", "John", "lastname", "Doe"),
+		getProps: Properties{"u_name": {Class: "TPropertyString", Val: "John Doe"}},
+	}
 	list, err := newRepo(mock).List(context.Background(), users.Query{Username: "jdoe"})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -209,19 +250,19 @@ func TestRepositoryAuthenticate(t *testing.T) {
 }
 
 // TestRepositoryUpdateSurnameOnly is the regression for the Keycloak lastName
-// edit: only the surname changes, and the (stale) display name Keycloak echoes
-// back must not be rewritten — otherwise IceWarp's u_name<->a_name coupling
-// reverts the surname.
+// edit: only the surname changes. The card is read-modify-written, so the new
+// surname sticks and unmanaged card fields (here the nickname) are preserved.
 func TestRepositoryUpdateSurnameOnly(t *testing.T) {
-	mock := &mockClient{getProps: Properties{
-		"u_name":            {Class: "TPropertyString", Val: "John Doe2"},
-		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe2"},
-		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
-	}}
+	mock := &mockClient{
+		getCard: makeCard("firstname", "John", "lastname", "Doe2", "fileas", "Foo Bar", "nickname", "Johnny"),
+		getProps: Properties{
+			"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
+		},
+	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
-		DisplayName: "John Doe2", // unchanged, as Keycloak resends it
+		DisplayName: "Foo Bar", // unchanged, as Keycloak resends it
 		GivenName:   "John",
 		Surname:     "Doe3", // the only real change
 	})
@@ -229,26 +270,31 @@ func TestRepositoryUpdateSurnameOnly(t *testing.T) {
 		t.Fatalf("update: %v", err)
 	}
 
-	if v, ok := propByName(mock.setProps, "a_name"); !ok || v.given != "John" || v.surname != "Doe3" {
-		t.Errorf("a_name prop: got %+v (present=%v), want John/Doe3", v, ok)
+	if mock.setCardEmail != "jdoe@icewarp.local" {
+		t.Fatalf("card not written (email=%q)", mock.setCardEmail)
 	}
-	if _, ok := propByName(mock.setProps, "u_name"); ok {
-		t.Error("u_name must not be written when only the surname changed (avoids clobbering a_name)")
+	if got := mock.setCard.Get("lastname"); got != "Doe3" {
+		t.Errorf("lastname: got %q, want Doe3", got)
+	}
+	if got := mock.setCard.Get("firstname"); got != "John" {
+		t.Errorf("firstname clobbered: got %q, want John", got)
+	}
+	if got := mock.setCard.Get("nickname"); got != "Johnny" {
+		t.Errorf("unmanaged field dropped: nickname=%q, want Johnny", got)
 	}
 }
 
-// TestRepositoryUpdateDisplayNameOnly is the converse: a genuine display-name
-// change is written even though given/surname are unchanged.
+// TestRepositoryUpdateDisplayNameOnly: a genuine display-name change writes the
+// card's fileas; the structured name is untouched.
 func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
-	mock := &mockClient{getProps: Properties{
-		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
-		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
-		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
-	}}
+	mock := &mockClient{
+		getCard:  makeCard("firstname", "John", "lastname", "Doe", "fileas", "Old Name"),
+		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
-		DisplayName: "Johnny D",
+		DisplayName: "New Name",
 		GivenName:   "John",
 		Surname:     "Doe",
 	})
@@ -256,19 +302,20 @@ func TestRepositoryUpdateDisplayNameOnly(t *testing.T) {
 		t.Fatalf("update: %v", err)
 	}
 
-	assertStringProp(t, mock.setProps, "u_name", "Johnny D")
-	if _, ok := propByName(mock.setProps, "a_name"); ok {
-		t.Error("a_name must not be written when given/surname are unchanged")
+	if got := mock.setCard.Get("fileas"); got != "New Name" {
+		t.Errorf("fileas: got %q, want New Name", got)
+	}
+	if g, s := mock.setCard.Get("firstname"), mock.setCard.Get("lastname"); g != "John" || s != "Doe" {
+		t.Errorf("structured name changed: firstname=%q lastname=%q", g, s)
 	}
 }
 
 // TestRepositoryUpdateNoChange writes nothing when nothing changed.
 func TestRepositoryUpdateNoChange(t *testing.T) {
-	mock := &mockClient{getProps: Properties{
-		"u_name":            {Class: "TPropertyString", Val: "John Doe"},
-		"a_name":            {Class: "TAccountName", Name: "John", Surname: "Doe"},
-		"u_accountdisabled": {Class: "TPropertyString", Val: "0"},
-	}}
+	mock := &mockClient{
+		getCard:  makeCard("firstname", "John", "lastname", "Doe", "fileas", "John Doe"),
+		getProps: Properties{"u_accountdisabled": {Class: "TPropertyString", Val: "0"}},
+	}
 
 	err := newRepo(mock).Update(context.Background(), users.User{
 		Username:    "jdoe",
@@ -279,8 +326,11 @@ func TestRepositoryUpdateNoChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
+	if mock.setCardEmail != "" {
+		t.Errorf("no-op update must not write the card, got email %q", mock.setCardEmail)
+	}
 	if mock.setProps != nil {
-		t.Errorf("no-op update must not call SetAccountProperties, got %+v", mock.setProps)
+		t.Errorf("no-op update must not write properties, got %+v", mock.setProps)
 	}
 }
 
@@ -305,6 +355,15 @@ func TestRepositoryDelete(t *testing.T) {
 }
 
 // --- helpers (internal test: can read WriteProperty internals) ---
+
+// makeCard builds an AccountCard from name/value pairs.
+func makeCard(kv ...string) AccountCard {
+	var c AccountCard
+	for i := 0; i+1 < len(kv); i += 2 {
+		c.Set(kv[i], kv[i+1])
+	}
+	return c
+}
 
 func propByName(props []WriteProperty, name string) (propertyValue, bool) {
 	for _, p := range props {

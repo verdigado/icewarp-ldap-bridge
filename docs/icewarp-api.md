@@ -12,9 +12,10 @@ reverse-engineer.
   only guaranteed for this build. Re-verify after a server upgrade.
 - **Authoritative sources used:** live probing of `/icewarpapi/`; the admin
   console client JS (`html/admin/client/inc/wm_user.js`, `javascript.js`,
-  `bundle.js`) which generates the stanzas; and the server-side PHP tunnel
+  `bundle.js`) which generates the stanzas; the server-side PHP tunnel
   (`html/_shared/api/apitunnel.php`) which fixes the parameter order for
-  `authenticate` / `getauthtoken`.
+  `authenticate` / `getauthtoken`; and network captures (HAR) of the admin
+  console reading/writing a user's name (the `a_vcard` flow in §5/§6).
 
 ---
 
@@ -67,7 +68,8 @@ Account/server properties are typed. The `<propertyval>` wrapper carries a
 | `TPropertyString`    | `<val>TEXT</val>`                                    | most scalar `u_*` props (name, mailbox, disabled flag) |
 | `TPropertyNoValue`   | *(empty)*                                            | unset property |
 | `TPropertyStringList`| `<val><item>A</item><item>B</item></val>`           | aliases, `deleteaccounts` account list |
-| `TAccountName`       | `<name>GIVEN</name><surname>FAMILY</surname>`        | `a_name` — the givenName/surname split |
+| `TAccountName`       | `<name>GIVEN</name><surname>FAMILY</surname>`        | `a_name` — a legacy givenName/surname split (see §5) |
+| `TAccountCard`       | `<classname>TAccountCard</classname>` + ~70 leaf fields (`firstname`, `lastname`, `fileas`, `nickname`, addresses, phones, …) | `a_vcard` — the contact card; **the structured-name store the admin UI actually edits** |
 | `TAccountState`      | `<state>0\|1</state>` (read-only)                     | enabled/disabled in account lists |
 
 ### Property read item / write item
@@ -279,10 +281,20 @@ The bind primitive: validate a user's own password. **No admin session needed.**
 
   | propname           | class           | meaning |
   | ------------------ | --------------- | ------- |
-  | `a_name`           | `TAccountName`  | **givenName/surname split** — `<name>` = given, `<surname>` = family |
-  | `u_name`           | `TPropertyString` | full display name (e.g. `OIDC Test`) |
+  | `a_vcard`          | `TAccountCard`  | **the contact card — the structured name the admin UI edits**: `firstname`, `lastname`, `middlename`, `title`, `suffix`, plus `fileas` (the "Display as" name) and `nickname` |
   | `u_mailbox`        | `TPropertyString` | local part (e.g. `oidctest`) |
   | `u_accountdisabled`| `TPropertyString` | `0` = enabled, `1` = disabled |
+  | `u_name`           | `TPropertyString` | a display-name **string**, separate from the card (see note) |
+  | `a_name`           | `TAccountName`  | givenName/surname split — **legacy/secondary** (see note) |
+
+  > **Names live in `a_vcard`, not `a_name`/`u_name`.** Verified from the admin
+  > console (HAR capture, same build): opening a user's name editor reads
+  > `a_vcard` (`TAccountCard`), and `firstname`/`lastname`/`fileas`/`nickname`
+  > there are the values the UI shows. `a_name` and `u_name` are a *separate*
+  > store that can hold stale, divergent values (e.g. card `John1`/`Doe1` while
+  > `a_name` reads `John`/`Doe2`). The bridge maps LDAP `givenName`←`firstname`,
+  > `sn`←`lastname`, and `cn`←`fileas` (falling back to `u_name`) — all from the
+  > card.
 
 - **Errors:** `account_invalid` (no such account); `session_invalid`;
   `account_email_parameter_missing`.
@@ -322,7 +334,13 @@ The bind primitive: validate a user's own password. **No admin session needed.**
   `1`). **`<result>0</result>` = the property was not applied** (e.g. unknown
   property name). Treat `result != 1` as a soft failure, not success.
 - **Side effect:** writing `a_name` (given/surname) **recomposes `u_name`** into
-  `"Given Family"`.
+  `"Given Family"`. (`a_name`/`u_name` are the legacy name store — see §5; the
+  admin UI and the bridge write the structured name to `a_vcard` instead.)
+- **Writing `a_vcard` is a full read-modify-write.** The admin console re-sends
+  the **entire** `TAccountCard` — all ~70 fields, empties included — on every
+  save (verified, HAR capture), so a partial write blanks the fields it omits.
+  Always read the card with `getaccountproperties`, change only the wanted
+  fields, and write the whole card back in one `setaccountproperties` item.
 - **Errors:** `account_invalid`; `session_invalid`;
   `account_email_parameter_missing`.
 
@@ -377,8 +395,10 @@ The bind primitive: validate a user's own password. **No admin session needed.**
   | `u_mailbox` | local part | `account_mailbox_property_missing` |
   | `u_type`    | `0` (user) | `account_type_property_missing` |
 
-  Practically also set `u_name` / `a_name` and (via this command or a follow-up
-  `setaccountpassword`) a password.
+  Practically also set `u_name` (display string) here, set the structured name
+  in `a_vcard` via a follow-up `setaccountproperties` (see §5/§6 — the card is a
+  read-modify-write, so create first, then read and write it back), and set a
+  password via this command or a follow-up `setaccountpassword`.
 
 - **Request** (minimal viable create):
 
@@ -507,8 +527,8 @@ The bind primitive: validate a user's own password. **No admin session needed.**
 | ------------------------------ | ---------------------- | --- | ---------- |
 | `bind` (validate password)     | `getauthtoken`         | no  | `email`, `password`, `authtype=0` |
 | `search` (list / lookup)       | `getaccountsinfolist`  | yes | `domainstr`, `filter/namemask`, `offset`, `count` |
-| read givenName/surname         | `getaccountproperties` | yes | `accountemail`, `a_name` |
-| enable/disable, attr write     | `setaccountproperties` | yes | `accountemail`, `propertyvaluelist` (`u_accountdisabled`) |
+| read/write name (given/surname/display) | `getaccountproperties` / `setaccountproperties` | yes | `accountemail`, `a_vcard` (`TAccountCard`, full read-modify-write) |
+| enable/disable                 | `setaccountproperties` | yes | `accountemail`, `propertyvaluelist` (`u_accountdisabled`) |
 | `modify userPassword`          | `setaccountpassword`   | yes | `accountemail`, `ignorepolicy`, `password` |
 | e2e: create fixture            | `createaccount`        | yes | `domainstr`, `accountproperties` (`u_mailbox`, `u_type`) |
 | e2e: delete fixture            | `deleteaccounts`       | yes | `domainstr`, `accountlist` (TPropertyStringList) |
