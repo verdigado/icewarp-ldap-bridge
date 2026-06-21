@@ -79,19 +79,33 @@ the management port). The file lands in `docker/keycloak/realms/dev-realm.json`.
 To re-import an updated export, delete the realm first (or reset the Keycloak
 database) — startup import never overwrites an existing realm.
 
-## Tests
+## Running the bridge
 
-End-to-end tests live in `test/e2e/` and run against the live LDAP server from
-the dev stack. They are gated behind the `e2e` build tag, so plain
-`go test ./...` skips them.
-
-Start the directory, then run the suite via the wrapper:
+`cmd/ldap-bridge` is the bridge server: it speaks LDAP to clients and delegates
+to a directory backend.
 
 ```bash
-docker compose up -d ldap
+go run ./cmd/ldap-bridge             # listens on :3389
+go run ./cmd/ldap-bridge -addr :3391 # custom address
+
+# or build a binary
+go build -o bin/ldap-bridge ./cmd/ldap-bridge
+./bin/ldap-bridge
+```
+
+## Tests
+
+End-to-end tests live in `test/e2e/` and run against a live LDAP server. They
+are gated behind the `e2e` build tag, so plain `go test ./...` skips them.
+
+Start a server, then run the suite via the wrapper:
+
+```bash
+docker compose up -d ldap            # or: go run ./cmd/ldap-bridge
 scripts/e2e-test.sh                 # whole suite
 scripts/e2e-test.sh -run TestBind   # a single test (extra args pass through)
 ```
 
 They default to the dev stack and read `LDAP_E2E_*` overrides from `.env`; see
-`test/e2e/config_test.go` for the variables.
+`test/e2e/config_test.go` for the variables. To target a locally-run bridge,
+set `LDAP_E2E_URL=ldap://localhost:3389`.
