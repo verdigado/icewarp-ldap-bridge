@@ -66,9 +66,6 @@ Optional attributes appear only when the source field is non-empty.
 | `userPassword`        | `getauthtoken` / `setaccountpassword` | write-only (bind / password set)    |
 | `entryUUID`           | derived from username         | stable federation link                      |
 
-The standard LDAP attribute names are a convention, not enforced — rename them in
-`ldapserver` if your Keycloak mappers expect different ones.
-
 **Operations:** bind (validate a password by binding as the user's DN), search
 (RFC 4515 filters — boolean, equality, presence, substring — post-filtered in Go),
 add/modify/delete, and a Root DSE advertising paged results. ModifyDN/rename and
