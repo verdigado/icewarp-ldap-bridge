@@ -28,20 +28,27 @@ OIDC brokering (Option A) was ruled out.
   this file.
 - No Go code yet — you start from an empty module.
 - Commit style: **Conventional Commits** (`<type>(<scope>): <subject>`), one
-  logical change per commit. A suggested sequence is in §8. Do not push unless
+  logical change per commit. A suggested sequence is in §9. Do not push unless
   asked.
 
 ## 3. Dev environment
 
-- **Go 1.24** (static binaries are the whole point — see §6).
+- **Go 1.24** (static binaries are the whole point — see §7).
 - Network: the Go module proxy and the IceWarp dev server must both be
   reachable from the container.
 - **Reaching IceWarp:** the dev stack (`docker compose` in this repo) exposes
   IceWarp on the host at `http://localhost:8081`. From inside a devcontainer
   that is usually `http://host.docker.internal:8081` (ensure the host gateway is
   mapped, or attach the container to the compose network and use
-  `http://icewarp:80`). Make the base URL a config value (§7) — never hard-code
+  `http://icewarp:80`). Make the base URL a config value (§8) — never hard-code
   it.
+- **No Docker access from the devcontainer.** You cannot run `docker compose` /
+  `docker exec` against the IceWarp container from here — the *only* way to reach
+  or mutate IceWarp is the admin RPC over HTTP (§4). Anything you'd reach for
+  `tool.sh` to do (disable/enable, create/delete accounts) goes through an RPC
+  command instead. A read-only snapshot of the IceWarp PHP source is mounted at
+  `.icewarp-ref/` for offline exploration (the admin RPC dispatch itself is in
+  the compiled server, not in that snapshot).
 - **Credentials (dev only):**
   - Admin / service account: `admin@icewarp.local` / `IceWarpDev2026!`
   - Non-admin test user: `oidctest@icewarp.local` / `Br1dge-Feasible-2026!`
@@ -152,7 +159,7 @@ document).
 
 `createaccount` and `deleteaccounts` exist for completeness; the bridge probably
 only needs read + auth + password. Newly created / disabled accounts must reflect
-through search and bind with no extra sync step — that's a test, not code (§10).
+through search and bind with no extra sync step — that's a test, not code (§11).
 
 ## 5. The LDAP side (what Keycloak expects)
 
@@ -186,7 +193,81 @@ Keycloak's "Test connection / Test authentication" buttons do a manager bind and
 may query the Root DSE (base `""`, scope base, `objectClass=*`). Answer those so
 the connection test passes — that's milestone one.
 
-## 6. Tech stack (decided)
+## 6. Testing strategy (write these FIRST)
+
+Before any bridge code, stand up an e2e test suite that drives the bridge
+through a real LDAP client and asserts the behaviour Keycloak depends on. **The
+tests are the spec:** write each one so it fails, then make it pass with the
+matching implementation commit in §9 (red → green). Two layers, both in Go
+(`go test ./test/e2e`), LDAP client = `github.com/go-ldap/ldap/v3`.
+
+### Layer A — LDAP semantics, hermetic (no infra)
+
+The bridge under test talks to a **fake IceWarp backend**: an `httptest.Server`
+that speaks the `/icewarpapi/` `<iq>` protocol from §4 with canned responses
+(valid/invalid `getauthtoken`, a fixed `getaccountsinfolist` page,
+`setaccountpassword` → `<result>1</result>`, and a `session_invalid` error to
+exercise re-auth). Fast, deterministic, runs in CI with no docker. It pins down
+all of the bridge's own logic:
+
+- manager bind succeeds with the configured `BRIDGE_BIND_DN` / password and
+  fails with a wrong one (`LDAPResultInvalidCredentials`);
+- Root DSE query (base `""`, scope base, `objectClass=*`) returns a result so
+  Keycloak's connection test passes;
+- search maps an IceWarp account to `uid` / `mail` / `cn` / `givenName` / `sn` /
+  `objectClass` per §5, using the full-email RDN DN scheme;
+- user bind: correct password → success, wrong → invalid-credentials, disabled
+  account (`accountstate.state != 0`) → bind fails;
+- DN/email parsing round-trips (bind & search DN → the email sent to IceWarp);
+- unsupported operations (add/delete/compare/…) are rejected cleanly;
+- a `session_invalid` response triggers transparent re-auth.
+
+The fake also lets you assert the *outgoing* RPC (correct command name, params,
+and `sid` on session calls) via table-driven request/response fixtures.
+
+### Layer B — full e2e against the live dev IceWarp (DoD §11)
+
+The same Go suite, gated behind a build tag (`-tags e2e_live`) or env flag
+(`E2E_LIVE=1`) so it only runs when the dev stack is up. The bridge points at
+the real IceWarp (§3 base URL + creds); the suite uses the live `oidctest` user.
+
+**Setup/teardown is admin-RPC only — there is no `tool.sh`.** The devcontainer
+has no Docker access (it cannot `docker compose exec icewarp …`), so the test
+mutates IceWarp state the same way the bridge does: admin RPC over
+`/icewarpapi/`. Reuse the bridge's own `icewarp` client for fixtures —
+`createaccount` / `deleteaccounts` for lifecycle, and `accountpropertyset` (the
+`getaccountproperties` writer, §4) with `U_AccountDisabled` = `1`/`0` to
+toggle the disabled flag. Keep each case self-cleaning. One test per DoD §11
+bullet:
+
+- end-to-end user auth (real `getauthtoken`);
+- search returns the real account with attributes populated;
+- disable `oidctest` (`accountpropertyset U_AccountDisabled=1`) → bind fails,
+  restore (`… =0`) → bind succeeds again;
+- create a fresh account → it appears in search with no extra step → delete it;
+- password change writes back: modify via LDAP → re-bind with the new password →
+  restore the old one.
+
+(Using the code-under-test to build its own fixtures is a deliberate trade for
+having no out-of-band control plane; these client calls are themselves verified
+by the auth/search/password cases above. The exact `U_AccountDisabled` property
+name and the `accountpropertyset` params are **not** in the `.icewarp-ref` PHP
+snapshot — the admin RPC dispatch lives in the compiled server — so confirm them
+against the live server with `curl` (§4) before relying on them.)
+
+Layer B is the literal acceptance check; keep each case self-cleaning so reruns
+are idempotent.
+
+### Harness mechanics
+
+- A small `test/e2e` helper starts the bridge (in-process via an exported
+  `Run(ctx, cfg)` if cheap, otherwise as a built subprocess on a random port)
+  and returns a connected `*ldap.Conn`.
+- Wire the fake-backend address / live base URL through the **same config (§8)**
+  the real binary uses — no test-only branches in production code.
+- `make test` runs Layer A; `make test-e2e` (with the stack up) runs both.
+
+## 7. Tech stack (decided)
 
 - **Language: Go.** Build a fully static x86_64 binary, which *is* the issue's
   "standalone binary, no external runtime" requirement:
@@ -203,7 +284,7 @@ the connection test passes — that's milestone one.
   the `<iq>`/`<query>`/`<commandparams>` envelope as Go structs.
 - **Config:** `flag` + env (stdlib). No config-framework dependency needed.
 
-## 7. Configuration (env / flags)
+## 8. Configuration (env / flags)
 
 Injectable per the deployment requirement:
 
@@ -217,29 +298,42 @@ Injectable per the deployment requirement:
 - `BRIDGE_BIND_DN`, `BRIDGE_BIND_PASSWORD` — the manager credential Keycloak uses
   to bind to the bridge (validate against these).
 
-## 8. Suggested commit sequence
+## 9. Suggested commit sequence
 
-Each is a logical, buildable step (Conventional Commits):
+Each is a logical, buildable step (Conventional Commits). **Tests come first**
+(§6): the harness + failing Layer A specs land before the code, then each
+`feat` commit turns its tests green.
 
 1. `chore: init go module and project layout` — `go.mod`, `cmd/bridge/main.go`
-   stub, `.gitignore` for the binary.
-2. `feat(icewarp): add admin RPC client with session auth` — `authenticate`
+   stub, `.gitignore` for the binary. Fold in env/flag config (§8) so tests can
+   wire the bridge the same way the binary does.
+2. `test(e2e): bridge harness + fake IceWarp backend` — `test/e2e` helper that
+   starts the bridge and returns an `*ldap.Conn`, plus the `httptest` fake from
+   §6 Layer A.
+3. `test(e2e): failing LDAP-behaviour specs` — write the full Layer A suite
+   (manager bind, Root DSE, search mapping, user bind, disabled-account,
+   DN parsing, unsupported-op rejection, re-auth). All red — this is the spec.
+4. `feat(icewarp): add admin RPC client with session auth` — `authenticate`
    (sid handling, re-auth on `session_invalid`) and `getauthtoken`.
-3. `feat(icewarp): add account search and password-change calls` —
+5. `feat(icewarp): add account search and password-change calls` —
    `getaccountsinfolist`, `setaccountpassword` (+ `getaccountproperties` once
-   verified).
-4. `feat(ldap): minimal listener answering manager bind + Root DSE` — makes
-   Keycloak's connection test pass.
-5. `feat(ldap): map IceWarp accounts to LDAP search results` — attribute/DN
-   mapping from §5.
-6. `feat(ldap): user bind via IceWarp credential check`.
-7. `feat(ldap): password modify write-back via setaccountpassword`.
-8. `feat(config): env/flag configuration` (if not folded into step 1).
-9. `test: integration tests against the dev IceWarp` (optional but encouraged).
-10. `docs: usage and Keycloak federation setup`.
-11. `build: static binary build (Makefile, CGO_ENABLED=0)`.
+   verified). Also add the calls the live suite (step 10) needs for fixtures:
+   `createaccount`, `deleteaccounts`, and `accountpropertyset`
+   (`U_AccountDisabled`).
+6. `feat(ldap): minimal listener answering manager bind + Root DSE` — greens the
+   connection-test specs.
+7. `feat(ldap): map IceWarp accounts to LDAP search results` — attribute/DN
+   mapping from §5; greens the search specs.
+8. `feat(ldap): user bind via IceWarp credential check` — greens the bind /
+   disabled-account specs.
+9. `feat(ldap): password modify write-back via setaccountpassword`.
+10. `test(e2e): live IceWarp acceptance suite` — §6 Layer B behind `-tags
+    e2e_live`; one case per DoD §11 bullet, run against the dev stack.
+11. `docs: usage and Keycloak federation setup`.
+12. `build: static binary build (Makefile, CGO_ENABLED=0)` — plus `make test` /
+    `make test-e2e` targets.
 
-## 9. Gotchas & dead ends (don't rediscover these)
+## 10. Gotchas & dead ends (don't rediscover these)
 
 - **Dead ends, all confirmed:** cloud REST (`/v2`, `/api/v2`, `/api/v1`) → 404;
   `/.well-known/openid-configuration` → 404; `/oauth/*` → 501; `GET /rpc/` → 404
@@ -255,17 +349,19 @@ Each is a logical, buildable step (Conventional Commits):
   `domain_parameter_empty`, `iq_query_xmlns_invalid`. Map them to sensible LDAP
   result codes (e.g. invalid creds → `LDAPResultInvalidCredentials`).
 
-## 10. Definition of done
+## 11. Definition of done
 
-From issue #3 + parent #2 acceptance criteria:
+From issue #3 + parent #2 acceptance criteria. Every bullet below (except the
+two Keycloak-UI ones, which are manual) is encoded as a §6 Layer B e2e case —
+"done" means green:
 
 - [ ] Keycloak LDAP User Federation points at the bridge and passes **Test
       connection** and **Test authentication**.
 - [ ] A user can authenticate end-to-end (Keycloak → bridge → IceWarp).
 - [ ] Search returns `uid`, `mail`, `givenName`, `sn`, `cn` populated correctly.
 - [ ] A **disabled** IceWarp account fails bind; verify by disabling the test
-      user (`docker compose exec icewarp /opt/icewarp/tool.sh set account
-      oidctest@icewarp.local u_accountdisabled 1`, then `… 0` to restore).
+      user via admin RPC (`accountpropertyset` `U_AccountDisabled=1`, then `=0`
+      to restore). No `tool.sh` — the devcontainer has no Docker access (§3).
 - [ ] A **newly created** IceWarp account appears in search with no manual step.
 - [ ] Password change from Keycloak writes back to IceWarp.
 - [ ] Ships as a single static x86_64 binary that runs with no installed runtime.
