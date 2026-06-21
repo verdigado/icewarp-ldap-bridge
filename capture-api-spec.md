@@ -1,226 +1,103 @@
-# IceWarp Admin RPC — API Spec Capture Requirements
+# IceWarp Admin RPC — Required API Description
 
-What must be nailed down about the IceWarp admin RPC before the bridge can be
-implemented against it. Each operation below is marked **CONFIRMED** (verified
-live), **PARTIAL** (works, but something is unknown), or **UNKNOWN** (command
-exists but the exact request/response shape is undiscovered).
+To implement the bridge we need **one deliverable: a full, detailed description
+of the IceWarp admin RPC API** for the operations below. With a complete
+reference there is nothing to reverse-engineer — no console dump, no DevTools
+sniffing, no blind XML shape-guessing. This file states exactly what that
+description must contain.
 
-The unknowns are all the same problem: the admin RPC dispatch and the param
-structures live in the **compiled server + the admin-console JS**, neither of
-which is in the `.icewarp-ref/` PHP snapshot. Blind XML shape-guessing from the
-devcontainer is slow and unreliable (commands return `<result>1</result>` even
-when they silently ignore a malformed param block). Capture the real shapes from
-the **host**, where Docker + the console are available.
+The authoritative source is IceWarp's own admin RPC API reference **for the
+build that is running** (the admin web console is generated from it). Version
+match matters: command and property names differ across IceWarp releases, so a
+description from the wrong version is worse than none. Capture the running
+server's version (`authenticate`, then read `C_Version` / `C_Niceversion`) and
+get the reference for that build.
 
-The goal of this doc: produce, for **every** operation, a verbatim
-request stanza + verbatim success response + verbatim error response(s). Fill
-those in below (or into `docs/icewarp-api.md`) as they're captured.
+## What the description must specify, per command
 
----
+For **every** command in the next section, the description has to give all of:
 
-## Transport (CONFIRMED)
+1. **Exact `commandname`** (case-sensitive).
+2. **Whether a session `sid` is required.**
+3. **Every parameter:** exact element name, required vs optional, type/allowed
+   values, default, and the **exact XML nesting** inside `<commandparams>` (flat
+   element? wrapped in a list? attribute vs child?). This is the part guessing
+   cannot recover — a malformed param block is silently accepted and returns
+   `<result>1</result>` without doing anything.
+4. **Success response shape** — exact elements/structure returned.
+5. **Error responses** — the `<error uid="…"/>` values this command can return
+   and what each means.
 
-- `POST {base}/icewarpapi/`, `Content-Type: text/xml`, body is one `<iq>` stanza.
-- Namespace always `admin:iq:rpc`.
-- Reachable base URLs: host `http://localhost:8081`, devcontainer
-  `http://icewarp:80` (compose network). `host.docker.internal:8081` did **not**
-  resolve from the devcontainer.
-- Session: `authenticate` returns the session id as the `sid` **attribute** on
-  the response `<iq>`; echo `sid="…"` on every later stanza. Re-auth on
-  `<error uid="session_invalid"/>`.
+## Commands the bridge uses
 
----
+| # | Command | Purpose in the bridge |
+|---|---------|-----------------------|
+| 1 | `authenticate` | service-account session login |
+| 2 | `getauthtoken` | LDAP **user bind** — validate a user's password |
+| 3 | `getaccountsinfolist` | LDAP **search** — list/lookup accounts + enabled state |
+| 4 | `getaccountproperties` | read per-account properties (givenName/surname split) |
+| 5 | `setaccountproperties` | write per-account properties (enable/disable, etc.) |
+| 6 | `setaccountpassword` | LDAP password **modify** write-back |
+| 7 | `createaccount` | e2e fixture — provision a test account |
+| 8 | `deleteaccounts` | e2e fixture — tear down a test account |
 
-## How to capture the unknowns (host-side, in priority order)
+## Cross-cutting details the description must also cover
 
-1. **Browser DevTools network capture (fastest, authoritative).** Open the
-   IceWarp WebAdmin console on the host, open DevTools → Network, and perform
-   each action by hand (disable a test account, create one, delete one, edit
-   first/last name). Copy the exact POST body sent to `/icewarpapi/` and the
-   exact response. This yields the precise param XML for every UNKNOWN below in
-   minutes.
-
-2. **Grab the console JS into the snapshot.** The current dump only pulls
-   `*.php`. Extend `scripts/dump-icewarp-reference.sh` to also copy `*.js`, then
-   on the host:
-   ```bash
-   docker compose exec -T icewarp sh -c \
-     "grep -rln 'setaccountproperties\|getaccountproperties\|createaccount\|deleteaccounts' \
-      /opt/icewarp --include=*.js --include=*.php 2>/dev/null"
-   ```
-   The file(s) that build those stanzas define the exact param structure.
-
-3. **`tool.sh` for property names + behaviour.** Confirms canonical property
-   names (e.g. the disable flag) and lets you cross-check effects:
-   ```bash
-   docker compose exec icewarp /opt/icewarp/tool.sh   # usage
-   docker compose exec icewarp /opt/icewarp/tool.sh get account oidctest@icewarp.local u_accountdisabled
-   ```
-
-For each operation, record: **request stanza**, **success response**, and **at
-least one error response**. Verbatim wire dumps, not paraphrases.
+- **Session lifecycle:** how long a `sid` stays valid, and the exact condition
+  that produces `<error uid="session_invalid"/>` (so re-auth is correct).
+- **Failed-bind behaviour of `getauthtoken`:** the response for a wrong
+  password, the response for a *disabled* account with the correct password
+  (same `auth_login_invalid` or a distinct uid?), **and the response latency** —
+  see the tarpit note below.
+- **`accountstate` semantics in `getaccountsinfolist`:** the `<state>` value for
+  enabled vs disabled accounts, and which property toggles it.
+- **`filter` semantics in `getaccountsinfolist`:** whether it filters
+  server-side and the mask syntax, or whether the bridge must filter in Go.
+- **Full error-uid catalogue** for the commands above, with enough meaning to
+  map each to an LDAP result code (e.g. invalid creds →
+  `LDAPResultInvalidCredentials`).
 
 ---
 
-## Operations the bridge needs
+## Known-good facts (verified live — fold into / cross-check the description)
 
-### 1. `authenticate` — session login — CONFIRMED ✅
+These were confirmed by probing the dev server from the devcontainer
+(`http://icewarp:80/icewarpapi/`, `Content-Type: text/xml`, namespace
+`admin:iq:rpc`, `sid` is an attribute on the response `<iq>`). They are correct
+for the running build; use them to sanity-check the reference.
 
-Service-account login; required before search / property / lifecycle calls.
+**`authenticate`** — `authtype=0`, `email`, `password` → `<result>1</result>`,
+`sid` on the response `<iq>`.
 
-```xml
-<iq><query xmlns="admin:iq:rpc"><commandname>authenticate</commandname>
-  <commandparams>
-    <authtype>0</authtype>
-    <email>admin@icewarp.local</email>
-    <password>IceWarpDev2026!</password>
-  </commandparams></query></iq>
-```
-Success → `<iq type="result" sid="…"><query><result>1</result></query></iq>`.
+**`getauthtoken`** (no session) — `email`, `password`, empty `digest`,
+`authtype=0`, `persistentlogin=0`. Correct password → `<authtoken>HEX</authtoken>`;
+wrong password → `<error uid="auth_login_invalid"/>` **returned only after a
+~21 s anti-brute-force tarpit** (measured 21.7 s). The client timeout must
+exceed the worst-case tarpit — the description must state that worst case.
 
-- [ ] **Capture:** session idle timeout (how long a `sid` stays valid) and the
-      exact stanza/condition that yields `session_invalid`, so re-auth logic is
-      correct.
+**`getaccountsinfolist`** (session) — `domainstr`, `filter`, `offset`, `count`.
+Items carry `<name>`, `<email>`, `<displayemail>`, `<accounttype>`,
+`<accountstate><state>…</state></accountstate>`, `<admintype>`. The `filter`
+param appeared to be **ignored** in probing (returned all accounts) — the
+description must confirm or refute this.
 
-### 2. `getauthtoken` — user bind primitive — CONFIRMED ✅ (with a sharp caveat)
+**`setaccountpassword`** (session) — `accountemail`, `ignorepolicy`, `password`
+→ `<result>1</result>`. Verified end-to-end (change → re-bind with new → restore).
 
-Validates a user's own email+password. No session needed. This is the LDAP user
-bind.
+**Command-name corrections vs the handoff:**
+- The property-write command is **`setaccountproperties`**, *not*
+  `accountpropertyset` (which returns `<error uid="invoker_commandname_invalid"/>`).
+  Fix this in `handoff.md`.
+- `createaccount` requires a `domainstr` plus at least one mailbox property
+  (returns `<error uid="account_mailbox_property_missing"/>` without it) — the
+  exact required set is one of the things the description must give.
 
-```xml
-<iq><query xmlns="admin:iq:rpc"><commandname>getauthtoken</commandname>
-  <commandparams>
-    <email>oidctest@icewarp.local</email>
-    <password>…</password>
-    <digest></digest>
-    <authtype>0</authtype>
-    <persistentlogin>0</persistentlogin>
-  </commandparams></query></iq>
-```
-- Correct password → `<iq type="result">…<authtoken>HEX…</authtoken></iq>`.
-- Wrong password → `<iq type="error"><error uid="auth_login_invalid"/></iq>`,
-  **but only after a ~21 s anti-brute-force tarpit delay** (measured: `http=200
-  time=21.7s`). A 20 s client timeout cuts it off and looks like a hang.
-
-- [ ] **Capture:** the worst-case / max tarpit delay and whether it escalates
-      with repeated failures — drives the bridge's HTTP client timeout (must be
-      well above the tarpit) and whether to fail-fast vs wait.
-- [ ] **Capture:** what `getauthtoken` returns for a **disabled** account with
-      the *correct* password — distinct error uid, or also `auth_login_invalid`?
-      (Determines whether disabled-account detection rides on bind or on search.)
-
-### 3. `getaccountsinfolist` — search / list — PARTIAL ⚠️
-
-Lists accounts in a domain. Source for `uid`/`mail`/`cn` and enabled state.
-
-```xml
-<iq sid="…"><query xmlns="admin:iq:rpc"><commandname>getaccountsinfolist</commandname>
-  <commandparams>
-    <domainstr>icewarp.local</domainstr>
-    <filter></filter>
-    <offset>0</offset>
-    <count>50</count>
-  </commandparams></query></iq>
-```
-Each `<item>` seen: `<name>`, `<email>`, `<displayemail>`, `<accounttype>`,
-`<accountstate><state>…</state></accountstate>`, `<admintype>`.
-
-- [ ] **Capture:** does `filter` actually filter? In probing it appeared
-      **ignored** (returned all accounts regardless). Confirm the mask syntax, or
-      conclude we filter client-side in Go.
-- [ ] **Capture:** the `accountstate.state` value for a **disabled** account
-      (enabled = `0`; disabled = `?`). This is the enabled/disabled signal in §5
-      of the handoff.
-- [ ] **Capture:** the full `<item>` field set (dump one real item) and whether
-      first/last name appear here or only via `getaccountproperties`.
-- [ ] **Capture:** pagination limits — max `count`, behaviour past the last page.
-
-### 4. `getaccountproperties` — read account properties — UNKNOWN ❓
-
-Needed for the `givenName` / `sn` split (handoff §5 mapping). Param name
-`<accountemail>` is confirmed (using `<email>` returns
-`account_email_parameter_missing`), but **every property-list shape tried
-returned an empty `<result/>`** — the request structure is undiscovered.
-
-- [ ] **Capture:** exact request structure for the property list (how properties
-      are named/listed in `<commandparams>`).
-- [ ] **Capture:** exact success response structure (how name→value pairs come
-      back).
-- [ ] **Capture:** the canonical property names for first/last name
-      (`U_Name` / `U_Surname`? the `TAccountName{name,surname}` fields?).
-
-### 5. `setaccountproperties` — write account properties (disable/enable) — UNKNOWN ❓
-
-The real command name is **`setaccountproperties`** — *not* `accountpropertyset`
-(that returns `invoker_commandname_invalid`; the handoff's guess was wrong, fix
-it there). The command exists and returns `<result>1</result>`, **but every
-param shape tried was silently ignored** (e.g. setting `U_Name` did not change
-the value seen in search). The write structure is undiscovered.
-
-This is the mechanism for the disabled-account DoD test (set the disable flag),
-and for any property write-back.
-
-- [ ] **Capture:** exact request structure to set one (and multiple) properties.
-- [ ] **Capture:** confirm the disable flag property name (`tool.sh` uses
-      `u_accountdisabled`) and the on/off values.
-- [ ] **Capture:** verify the write lands — re-read via `getaccountproperties`
-      and/or observe `accountstate.state` flip in `getaccountsinfolist`.
-- [ ] **Capture:** success + error response shapes.
-
-### 6. `setaccountpassword` — password write-back — CONFIRMED ✅
-
-```xml
-<iq sid="…"><query xmlns="admin:iq:rpc"><commandname>setaccountpassword</commandname>
-  <commandparams>
-    <accountemail>oidctest@icewarp.local</accountemail>
-    <ignorepolicy>0</ignorepolicy>
-    <password>NewPass-2026!</password>
-  </commandparams></query></iq>
-```
-Returns `<result>1</result>`. Verified end-to-end (changed → re-bound with the
-new password via `getauthtoken` → restored).
-
-- [ ] **Capture (minor):** the error uid when `ignorepolicy=0` and the password
-      violates policy (so the bridge can map it to a sensible LDAP result).
-
-### 7. `createaccount` — lifecycle (e2e fixture) — PARTIAL ⚠️
-
-Needed only by the live e2e suite ("a newly created account appears in search").
-Command exists. With `<domainstr>` + `<accountemail>` + `<password>` it gets past
-`domain_parameter_empty` to `<error uid="account_mailbox_property_missing"/>` —
-so at least one required property (a mailbox field) is still missing.
-
-- [ ] **Capture:** the full required param set (which mailbox property, account
-      type, name fields) and the exact request stanza.
-- [ ] **Capture:** success response shape.
-
-### 8. `deleteaccounts` — lifecycle (e2e fixture) — UNKNOWN ❓
-
-Teardown for the create test. Command exists; returned `domain_parameter_empty`,
-so it needs a domain param plus a list-of-emails param whose structure is
-undiscovered.
-
-- [ ] **Capture:** the domain param + the account-list param structure (single
-      and multiple), and the exact request stanza.
-- [ ] **Capture:** success response shape.
-
----
-
-## Cross-cutting items to capture
-
-- [ ] **Full error-uid catalogue + LDAP mapping.** Seen so far:
-      `auth_login_invalid`, `session_invalid`, `domain_parameter_empty`,
-      `iq_query_xmlns_invalid`, `account_email_parameter_missing`,
-      `invoker_commandname_invalid`, `account_mailbox_property_missing`.
-      Decide the LDAP result code each maps to (e.g. `auth_login_invalid` →
-      `LDAPResultInvalidCredentials`).
-- [ ] **Tarpit characterisation** (see §2) — the single most important number
-      for client timeouts.
-- [ ] **`filter` mask semantics** (see §3) — decides server-side vs Go-side
-      search filtering.
+**Error uids observed so far:** `auth_login_invalid`, `session_invalid`,
+`domain_parameter_empty`, `iq_query_xmlns_invalid`, `account_email_parameter_missing`,
+`invoker_commandname_invalid`, `account_mailbox_property_missing`.
 
 ## Done when
 
-Every operation in §§1–8 has a verbatim request, success response, and error
-response recorded, the three cross-cutting items are resolved, and the handoff's
-incorrect `accountpropertyset` name is corrected to `setaccountproperties`.
+The description fully specifies commands 1–8 (per the five points above) and the
+cross-cutting details, all matching the running build's version — enough to
+write the IceWarp client with no further probing.
