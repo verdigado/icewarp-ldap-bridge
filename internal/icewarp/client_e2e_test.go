@@ -1,0 +1,150 @@
+//go:build e2e
+
+package icewarp_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/verdigado/icewarp-ldap-bridge/internal/icewarp"
+)
+
+// End-to-end test for the IceWarp client, run against the live dev instance:
+//
+//	go test -tags e2e ./internal/icewarp/...
+//
+// Connection details default to the dev stack (reachable as icewarp:80 from the
+// devcontainer) and are overridable via ICEWARP_E2E_* env vars.
+//
+// The bad-credentials bind path is intentionally NOT exercised: it is tarpitted
+// ~25-30s server-side. The disabled-account path (immediate) is used instead to
+// cover a bind failure.
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func newClient(t *testing.T) (*icewarp.Client, string) {
+	t.Helper()
+	endpoint := env("ICEWARP_E2E_URL", "http://icewarp:80/icewarpapi/")
+	email := env("ICEWARP_E2E_ADMIN_EMAIL", "admin@icewarp.local")
+	password := env("ICEWARP_E2E_ADMIN_PASSWORD", "IceWarpDev2026!")
+	domain := env("ICEWARP_E2E_DOMAIN", "icewarp.local")
+	return icewarp.NewClient(endpoint, email, password), domain
+}
+
+// withTimeout returns a context for the fast admin commands.
+func withTimeout(t *testing.T, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestClientE2E(t *testing.T) {
+	client, domain := newClient(t)
+
+	if err := client.Authenticate(withTimeout(t, 60*time.Second)); err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+
+	const mailbox = "e2eclient"
+	email := mailbox + "@" + domain
+	const password = "Bridge#9Probe!" // policy: mixed case + digit + special, no account name
+
+	// Start clean and guarantee teardown.
+	_ = client.DeleteAccounts(withTimeout(t, 30*time.Second), domain, email)
+	t.Cleanup(func() {
+		_ = client.DeleteAccounts(withTimeout(t, 30*time.Second), domain, email)
+	})
+
+	// createaccount
+	err := client.CreateAccount(withTimeout(t, 30*time.Second), domain,
+		icewarp.StringProperty("u_mailbox", mailbox),
+		icewarp.StringProperty("u_type", "0"),
+		icewarp.StringProperty("u_name", "E2E Client"),
+	)
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// getaccountsinfolist: the new account is found and enabled.
+	accounts, total, err := client.ListAccounts(withTimeout(t, 30*time.Second), domain, mailbox+"*", 0, 0)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	got := findAccount(accounts, email)
+	if got == nil {
+		t.Fatalf("list accounts: %s not found (total=%d, got %v)", email, total, emails(accounts))
+	}
+	if got.Disabled() {
+		t.Fatalf("freshly created account %s is disabled", email)
+	}
+
+	// getaccountproperties: read back what we set.
+	props, err := client.GetAccountProperties(withTimeout(t, 30*time.Second), email, "u_mailbox", "u_name")
+	if err != nil {
+		t.Fatalf("get properties: %v", err)
+	}
+	if props["u_mailbox"].Val != mailbox {
+		t.Fatalf("u_mailbox: got %q, want %q", props["u_mailbox"].Val, mailbox)
+	}
+
+	// setaccountproperties: writing a_name (given/surname) recomposes u_name.
+	if err := client.SetAccountProperties(withTimeout(t, 30*time.Second), email,
+		icewarp.AccountNameProperty("a_name", "E2E", "Renamed"),
+	); err != nil {
+		t.Fatalf("set a_name: %v", err)
+	}
+	props, err = client.GetAccountProperties(withTimeout(t, 30*time.Second), email, "u_name")
+	if err != nil {
+		t.Fatalf("re-read u_name: %v", err)
+	}
+	if props["u_name"].Val != "E2E Renamed" {
+		t.Fatalf("u_name after a_name write: got %q, want %q", props["u_name"].Val, "E2E Renamed")
+	}
+
+	// setaccountpassword + getauthtoken: bind succeeds with the new password.
+	if err := client.SetAccountPassword(withTimeout(t, 30*time.Second), email, password, false); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	tok, err := client.GetAuthToken(withTimeout(t, 90*time.Second), email, password)
+	if err != nil {
+		t.Fatalf("auth token (valid password): %v", err)
+	}
+	if tok.Token == "" {
+		t.Fatal("auth token (valid password): empty token")
+	}
+
+	// Disable the account → bind now fails fast with ErrAccountDisabled.
+	if err := client.SetAccountProperties(withTimeout(t, 30*time.Second), email,
+		icewarp.StringProperty("u_accountdisabled", "1"),
+	); err != nil {
+		t.Fatalf("disable account: %v", err)
+	}
+	if _, err := client.GetAuthToken(withTimeout(t, 30*time.Second), email, password); !errors.Is(err, icewarp.ErrAccountDisabled) {
+		t.Fatalf("auth token (disabled): got %v, want ErrAccountDisabled", err)
+	}
+}
+
+func findAccount(accounts []icewarp.Account, email string) *icewarp.Account {
+	for i := range accounts {
+		if accounts[i].Email == email {
+			return &accounts[i]
+		}
+	}
+	return nil
+}
+
+func emails(accounts []icewarp.Account) []string {
+	out := make([]string, len(accounts))
+	for i, a := range accounts {
+		out[i] = a.Email
+	}
+	return out
+}
