@@ -21,12 +21,14 @@ import (
 // envVars documents every environment variable the bridge reads. It is the
 // single source for both the runtime defaults (via env) and the --help text
 // (via usage). ICEWARP_ADMIN_EMAIL has no static default — it derives from
-// ICEWARP_DOMAIN in buildRepository — and INTROSPECT_ICEWARP is off when empty.
+// ICEWARP_DOMAIN in adminEmail — LDAP_SERVICE_ACCOUNTS derives from that in
+// serviceAccounts, and INTROSPECT_ICEWARP is off when empty.
 var envVars = []struct{ name, def, desc string }{
 	{"ICEWARP_URL", "http://icewarp:80/icewarpapi/", "IceWarp admin RPC endpoint"},
 	{"ICEWARP_DOMAIN", "icewarp.local", "mail domain"},
 	{"ICEWARP_ADMIN_EMAIL", "", "service account, must be an IceWarp admin (default: admin@$ICEWARP_DOMAIN)"},
 	{"ICEWARP_ADMIN_PASSWORD", "", "service account password (required; no default — set it, e.g. via .env)"},
+	{"LDAP_SERVICE_ACCOUNTS", "", "comma-separated accounts allowed to search/add/modify/delete over LDAP (the Keycloak bind account); all others can only bind; set it empty to allow none (default: $ICEWARP_ADMIN_EMAIL, or the seeded admin with --use-in-memory-dummy)"},
 	{"LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local", "DN users are exposed under"},
 	{"LDAP_EMAIL_AS_UID", "", "expose the primary email as the uid/RDN, for Keycloak's \"Use email as username\"; off when empty"},
 	{"LDAP_GROUP_BASE_DN", "ou=groups,dc=icewarp,dc=local", "serve groups as LDAP entries under this DN and add memberOf to users (Keycloak Group mapper); empty disables it"},
@@ -49,7 +51,8 @@ func main() {
 		GroupBaseDN: optionalEnv("LDAP_GROUP_BASE_DN"),
 	}
 
-	srv, err := ldapserver.New(buildRepository(*useMemory, logger), schema, logger)
+	svc := serviceAccounts(*useMemory)
+	srv, err := ldapserver.New(buildRepository(*useMemory, logger), schema, svc, logger)
 	if err != nil {
 		logger.Error("create server", "err", err)
 		os.Exit(1)
@@ -67,7 +70,7 @@ func main() {
 		}
 	}()
 
-	logger.Info("ldap-bridge listening", "addr", *addr, "base_dn", schema.BaseUserDN)
+	logger.Info("ldap-bridge listening", "addr", *addr, "base_dn", schema.BaseUserDN, "service_accounts", svc)
 	if err := srv.Run(*addr); err != nil {
 		logger.Error("server stopped", "err", err)
 		os.Exit(1)
@@ -87,10 +90,7 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 
 	endpoint := env("ICEWARP_URL")
 	domain := env("ICEWARP_DOMAIN")
-	adminEmail := env("ICEWARP_ADMIN_EMAIL")
-	if adminEmail == "" {
-		adminEmail = "admin@" + domain
-	}
+	adminEmail := adminEmail()
 	adminPassword := env("ICEWARP_ADMIN_PASSWORD")
 	if adminPassword == "" {
 		logger.Error("ICEWARP_ADMIN_PASSWORD is required for the IceWarp backend (set it, e.g. via .env, or use --use-in-memory-dummy)")
@@ -107,11 +107,44 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 	return icewarp.NewRepository(client, domain, logger)
 }
 
+// adminEmail returns the IceWarp service account: ICEWARP_ADMIN_EMAIL, or
+// admin@$ICEWARP_DOMAIN when unset.
+func adminEmail() string {
+	if v := env("ICEWARP_ADMIN_EMAIL"); v != "" {
+		return v
+	}
+	return "admin@" + env("ICEWARP_DOMAIN")
+}
+
+// serviceAccounts returns the accounts allowed to search and write over LDAP:
+// LDAP_SERVICE_ACCOUNTS (comma-separated). When the variable is unset it
+// defaults to the IceWarp admin — or, with the in-memory backend, to the seeded
+// dev admin, since that backend ignores ICEWARP_ADMIN_EMAIL. An explicitly empty
+// value is honored as "no service accounts" (bind-only bridge) rather than
+// falling back to the default. Every other account can only bind — the bridge
+// executes all operations with its IceWarp admin session, so this list is the
+// only thing standing between an ordinary mailbox user and admin rights.
+func serviceAccounts(useMemory bool) []string {
+	v, ok := os.LookupEnv("LDAP_SERVICE_ACCOUNTS")
+	switch {
+	case !ok && useMemory:
+		return []string{devAdminUsername}
+	case !ok:
+		return []string{adminEmail()}
+	case strings.TrimSpace(v) == "":
+		return nil
+	}
+	return strings.Split(v, ",")
+}
+
+// devAdminUsername is the user seedDev creates in the in-memory backend.
+const devAdminUsername = "admin"
+
 // seedDev gives the in-memory backend a single admin user to bind as, so the
 // bridge is usable without a real backend.
 func seedDev(repo *memory.Repository) {
 	repo.Seed(users.User{
-		Username: "admin",
+		Username: devAdminUsername,
 		Fileas:   "Admin",
 		Lastname: "Admin",
 		Email:    "admin@icewarp.local",

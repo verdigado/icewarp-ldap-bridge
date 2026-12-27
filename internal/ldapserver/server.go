@@ -7,6 +7,7 @@ package ldapserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -32,20 +33,45 @@ type Server struct {
 	logger *slog.Logger
 	server *gldap.Server
 
+	// serviceAccounts holds the (lower-cased) usernames allowed to search and
+	// write. Every other account may only bind, to have its password checked.
+	serviceAccounts map[string]struct{}
+
 	mu     sync.Mutex
-	authed map[int]struct{} // connection IDs that completed a successful bind
+	authed map[int]struct{} // connection IDs currently bound as a service account
+	// lastBind is, per connection, the request ID of the newest bind seen so
+	// far. gldap serves each request in its own goroutine, so binds on one
+	// connection can overlap; only the newest one may decide its rights.
+	lastBind map[int]int
 }
 
-// New builds a Server presenting repo under schema. logger receives one debug
+// New builds a Server presenting repo under schema. serviceAccounts names the
+// accounts (mailbox local part, or the full email in schema.Domain) that may
+// search, add, modify and delete once bound; any other account can bind — so a
+// client like Keycloak can validate its password — but gets no further access,
+// because the backend carries out every operation with its own admin session.
+// An empty list means no account can search or write. logger receives one debug
 // line per incoming request (nil disables logging). Extra gldap options
 // (logging, TLS, timeouts) are forwarded to the underlying gldap.Server.
-func New(repo users.Repository, schema Schema, logger *slog.Logger, opts ...gldap.Option) (*Server, error) {
+func New(repo users.Repository, schema Schema, serviceAccounts []string, logger *slog.Logger, opts ...gldap.Option) (*Server, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{repo: repo, schema: schema, logger: logger, authed: make(map[int]struct{})}
+	svc := make(map[string]struct{}, len(serviceAccounts))
+	for _, a := range serviceAccounts {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if a == "" {
+			continue
+		}
+		local, ok := schema.localPartFromUID(a)
+		if !ok {
+			return nil, fmt.Errorf("service account %q is not in domain %q", a, schema.Domain)
+		}
+		svc[local] = struct{}{}
+	}
+	s := &Server{repo: repo, schema: schema, logger: logger, serviceAccounts: svc, authed: make(map[int]struct{}), lastBind: make(map[int]int)}
 
-	allOpts := append([]gldap.Option{gldap.WithOnClose(s.removeAuthed)}, opts...)
+	allOpts := append([]gldap.Option{gldap.WithOnClose(s.forgetConn)}, opts...)
 	gs, err := gldap.NewServer(allOpts...)
 	if err != nil {
 		return nil, err
@@ -83,16 +109,40 @@ func (s *Server) Ready() bool { return s.server.Ready() }
 
 // --- connection auth state ---
 
-func (s *Server) markAuthed(connID int) {
+// beginBind records a bind request arriving on a connection and drops whatever
+// an earlier bind granted. Request IDs follow the order the requests were read
+// off the wire, so a bind that is older than one already seen (its goroutine
+// was merely scheduled late) changes nothing.
+func (s *Server) beginBind(connID, requestID int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if requestID < s.lastBind[connID] {
+		return
+	}
+	s.lastBind[connID] = requestID
+	delete(s.authed, connID)
+}
+
+// grantAccess marks the connection as bound to a service account — unless a
+// newer bind has arrived on it since this one started, in which case that bind
+// owns the connection's identity and this one must not grant anything.
+func (s *Server) grantAccess(connID, requestID int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastBind[connID] != requestID {
+		return
+	}
 	s.authed[connID] = struct{}{}
 }
 
-func (s *Server) removeAuthed(connID int) {
+// forgetConn drops a closed connection's state. gldap calls it only after all
+// of the connection's in-flight requests have finished, so no bind can re-add
+// state afterwards.
+func (s *Server) forgetConn(connID int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.authed, connID)
+	delete(s.lastBind, connID)
 }
 
 func (s *Server) isAuthed(connID int) bool {
@@ -107,6 +157,11 @@ func (s *Server) isAuthed(connID int) bool {
 func (s *Server) bind(w *gldap.ResponseWriter, r *gldap.Request) {
 	resp := r.NewBindResponse(gldap.WithResponseCode(gldap.ResultInvalidCredentials))
 	defer func() { _ = w.Write(resp) }()
+
+	// A bind request replaces the connection's identity (RFC 4511 §4.2.1): drop
+	// whatever an earlier bind granted, so a failed or lesser rebind never keeps
+	// the previous account's rights.
+	s.beginBind(r.ConnectionID(), r.ID)
 
 	m, err := r.GetSimpleBindMessage()
 	if err != nil {
@@ -135,7 +190,11 @@ func (s *Server) bind(w *gldap.ResponseWriter, r *gldap.Request) {
 		}
 		return
 	}
-	s.markAuthed(r.ConnectionID())
+	// Only a service account gains access beyond the bind itself. usernameFromDN
+	// lower-cases the DN, matching the lower-cased serviceAccounts keys.
+	if _, ok := s.serviceAccounts[username]; ok {
+		s.grantAccess(r.ConnectionID(), r.ID)
+	}
 	resp.SetResultCode(gldap.ResultSuccess)
 }
 
