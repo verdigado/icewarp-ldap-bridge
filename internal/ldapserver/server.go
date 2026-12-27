@@ -180,6 +180,16 @@ func (s *Server) bind(w *gldap.ResponseWriter, r *gldap.Request) {
 		return
 	}
 	if err := s.repo.Authenticate(context.Background(), username, string(m.Password)); err != nil {
+		// Password verified, second factor outstanding: tell the client the
+		// password check passed (that is all Keycloak asks of a user bind), but
+		// do not authorise the connection — it must not search or write on the
+		// strength of a password alone. beginBind above already dropped any
+		// rights an earlier bind on this connection left behind.
+		if errors.Is(err, users.ErrSecondFactorRequired) {
+			s.logger.Info("ldap bind: password accepted, second factor outstanding; no access granted", "dn", m.UserName, "conn", r.ConnectionID())
+			resp.SetResultCode(gldap.ResultSuccess)
+			return
+		}
 		// Only a genuine credential rejection is InvalidCredentials (the default).
 		// A backend outage must NOT look like a wrong password, or Keycloak counts
 		// it as a failed login and can brute-force-lock the account; report the

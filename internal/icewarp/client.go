@@ -46,12 +46,19 @@ var (
 	// ErrAccountDisabled is returned when the password is correct but the
 	// account is disabled. This failure is immediate (not tarpitted).
 	ErrAccountDisabled = errors.New("icewarp: account disabled")
-	// ErrTwoFactorRequired is returned when the password is correct but the
-	// account has 2FA enabled, so no auth token is issued. The server checks the
-	// password first (a wrong one still yields ErrInvalidCredentials) and the
-	// disabled check wins over this one, so it is a positive password result.
+	// ErrTwoFactorRequired is returned when the account has 2FA enabled, so no
+	// auth token is issued. IceWarp is reported to check the password first (a
+	// wrong one still yields ErrInvalidCredentials) and to let the disabled
+	// check win over this one, which would make it a positive password result.
+	// That ordering is asserted only by TestClientE2ETwoFactor, which needs a
+	// 2FA account on a live server; verify it there before relying on it.
 	// This failure is immediate (not tarpitted).
 	ErrTwoFactorRequired = errors.New("icewarp: two-factor authentication required")
+	// ErrServiceAccountTwoFactor is returned by Authenticate when the bridge's
+	// own service account has 2FA enabled. The bridge cannot supply a second
+	// factor, so no admin session — and therefore no search or write — is
+	// possible until 2FA is turned off for that account.
+	ErrServiceAccountTwoFactor = errors.New("icewarp: service account requires two-factor authentication, which the bridge cannot provide")
 )
 
 // Client talks to a single IceWarp admin RPC endpoint as one service account.

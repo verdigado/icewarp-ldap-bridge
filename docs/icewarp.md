@@ -189,7 +189,10 @@ on the response `<iq>`; put that `sid` on every subsequent stanza.
 
 **Verify a user's credentials (no session needed).** `getauthtoken` with the
 user's own email+password: correct → `<authtoken>…`; wrong → `<error
-uid="auth_login_invalid"/>`. This is the credential-check primitive.
+uid="auth_login_invalid"/>`. This is the credential-check primitive. An account
+with 2FA gets no token even for the correct password (`<error
+uid="auth_two_factor_required"/>`); the bridge rejects such binds unless
+`LDAP_2FA_PASSWORD_BIND` is set — see `icewarp-api.md` §3.
 
 **List/search accounts.** `getaccountsinfolist` with `domainstr`, plus `filter`,
 `offset`, `count` (real pagination/filtering). Each `<item>` has `name`, `email`,

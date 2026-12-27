@@ -306,19 +306,29 @@ func TestRepositoryListExactNoEnumeration(t *testing.T) {
 
 func TestRepositoryAuthenticate(t *testing.T) {
 	cases := []struct {
-		name string
-		err  error
-		want error
+		name         string
+		err          error
+		allowTwoFact bool
+		want         error
 	}{
-		{"valid", nil, nil},
-		{"wrong-password", ErrInvalidCredentials, users.ErrInvalidCredentials},
-		{"disabled", ErrAccountDisabled, users.ErrInvalidCredentials},
-		{"two-factor-required", ErrTwoFactorRequired, nil},
+		{"valid", nil, false, nil},
+		{"wrong-password", ErrInvalidCredentials, false, users.ErrInvalidCredentials},
+		{"disabled", ErrAccountDisabled, false, users.ErrInvalidCredentials},
+		// 2FA is rejected unless the operator opted in, and even then it is never
+		// a plain success: the caller must be able to tell it from a full login.
+		{"two-factor-rejected-by-default", ErrTwoFactorRequired, false, users.ErrInvalidCredentials},
+		{"two-factor-opt-in", ErrTwoFactorRequired, true, users.ErrSecondFactorRequired},
+		{"wrong-password-with-opt-in", ErrInvalidCredentials, true, users.ErrInvalidCredentials},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &mockClient{authErr: tc.err}
-			err := newRepo(mock).Authenticate(context.Background(), "jdoe", "pw")
+			repo := newRepo(mock)
+			WithPasswordOnlyTwoFactorBind(tc.allowTwoFact)(repo)
+			err := repo.Authenticate(context.Background(), "jdoe", "pw")
+			if tc.want == nil && err != nil {
+				t.Fatalf("authenticate: got %v, want nil", err)
+			}
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("authenticate: got %v, want %v", err, tc.want)
 			}

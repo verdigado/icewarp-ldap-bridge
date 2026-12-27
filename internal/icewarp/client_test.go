@@ -1,7 +1,11 @@
 package icewarp
 
 import (
+	"context"
 	"encoding/xml"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,5 +107,63 @@ func TestIntrospectDisabledByDefault(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 0 {
 		t.Errorf("introspection should be off, wrote %d files", len(entries))
+	}
+}
+
+// errorServer answers every RPC with an <iq type="error"> carrying uid.
+func errorServer(t *testing.T, uid string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<iq type="error"><query xmlns="admin:iq:rpc"><error uid="` + uid + `"/></query></iq>`))
+	}))
+	t.Cleanup(srv.Close)
+	return NewClient(srv.URL, "admin@icewarp.local", "pw")
+}
+
+// TestGetAuthTokenErrorUIDs pins the uid → sentinel mapping of the bind
+// primitive, including the 2FA uid, which issues no token.
+func TestGetAuthTokenErrorUIDs(t *testing.T) {
+	for uid, want := range map[string]error{
+		"auth_login_invalid":       ErrInvalidCredentials,
+		"account_disabled_2":       ErrAccountDisabled,
+		"auth_two_factor_required": ErrTwoFactorRequired,
+	} {
+		t.Run(uid, func(t *testing.T) {
+			tok, err := errorServer(t, uid).GetAuthToken(context.Background(), "jdoe@icewarp.local", "pw")
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			if tok != nil {
+				t.Fatalf("got token %+v on failure, want nil", tok)
+			}
+		})
+	}
+}
+
+// TestAuthenticateServiceAccountTwoFactor: a service account with 2FA cannot get
+// an admin session. Both the direct login and every session command must name
+// that cause rather than return a bare API error.
+func TestAuthenticateServiceAccountTwoFactor(t *testing.T) {
+	c := errorServer(t, "auth_two_factor_required")
+
+	err := c.Authenticate(context.Background())
+	if !errors.Is(err, ErrServiceAccountTwoFactor) {
+		t.Fatalf("authenticate: got %v, want ErrServiceAccountTwoFactor", err)
+	}
+	if !strings.Contains(err.Error(), "admin@icewarp.local") {
+		t.Errorf("authenticate error should name the service account: %v", err)
+	}
+
+	if _, _, err := c.ListAccounts(context.Background(), "icewarp.local", "*", 0, 0); !errors.Is(err, ErrServiceAccountTwoFactor) {
+		t.Fatalf("session command: got %v, want ErrServiceAccountTwoFactor", err)
+	}
+}
+
+// TestAuthenticateOtherErrorsUnchanged: only the 2FA uid is remapped.
+func TestAuthenticateOtherErrorsUnchanged(t *testing.T) {
+	err := errorServer(t, "auth_login_invalid").Authenticate(context.Background())
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.UID != "auth_login_invalid" {
+		t.Fatalf("got %v, want APIError auth_login_invalid", err)
 	}
 }

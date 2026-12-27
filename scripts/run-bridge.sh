@@ -42,7 +42,7 @@ fi
 # Surface the effective config (password omitted) so a misconfigured run is
 # obvious. "<default>" means the variable is unset and the in-code default wins.
 echo "ldap-bridge configuration:" >&2
-for v in LOG_LEVEL LDAP_USER_BASE_DN LDAP_SERVICE_ACCOUNTS ICEWARP_URL ICEWARP_DOMAIN ICEWARP_ADMIN_EMAIL INTROSPECT_ICEWARP; do
+for v in LOG_LEVEL LDAP_USER_BASE_DN LDAP_SERVICE_ACCOUNTS ICEWARP_URL ICEWARP_DOMAIN ICEWARP_ADMIN_EMAIL LDAP_2FA_PASSWORD_BIND INTROSPECT_ICEWARP; do
   printf '  %s=%s\n' "$v" "${!v:-<default>}" >&2
 done
 
