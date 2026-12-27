@@ -42,16 +42,42 @@ type Repository struct {
 	client accountAPI
 	domain string
 	logger *slog.Logger
+
+	// passwordOnlyTwoFactor: see WithPasswordOnlyTwoFactorBind.
+	passwordOnlyTwoFactor bool
+}
+
+// RepositoryOption configures a Repository.
+type RepositoryOption func(*Repository)
+
+// WithPasswordOnlyTwoFactorBind controls what Authenticate reports for an
+// account that has IceWarp 2FA enabled. The bridge cannot pass a TOTP code
+// through an LDAP simple bind, so it can never complete such a login.
+//
+// Off (the default), these accounts are rejected: Authenticate returns
+// users.ErrInvalidCredentials, and IceWarp's second factor is never bypassed.
+//
+// On, a correct password yields users.ErrSecondFactorRequired, which the LDAP
+// layer answers as a successful bind that grants no further access. This drops
+// IceWarp's second factor for every LDAP consumer, so enable it only when the
+// consumer enforces a second factor of its own for these users (e.g. a
+// mandatory OTP step in Keycloak).
+func WithPasswordOnlyTwoFactorBind(allow bool) RepositoryOption {
+	return func(r *Repository) { r.passwordOnlyTwoFactor = allow }
 }
 
 var _ users.Repository = (*Repository)(nil)
 
 // NewRepository returns an IceWarp-backed user repository for a mail domain.
-func NewRepository(client *Client, domain string, logger *slog.Logger) *Repository {
+func NewRepository(client *Client, domain string, logger *slog.Logger, opts ...RepositoryOption) *Repository {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Repository{client: client, domain: domain, logger: logger}
+	r := &Repository{client: client, domain: domain, logger: logger}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // email qualifies a mailbox local part with the domain. It is idempotent: a
@@ -69,6 +95,19 @@ func (r *Repository) Authenticate(ctx context.Context, username, password string
 	defer cancel()
 
 	if _, err := r.client.GetAuthToken(ctx, r.email(username), password); err != nil {
+		// A 2FA account gets no auth token: IceWarp reports the password as
+		// correct and demands a second factor the bridge cannot supply. That is
+		// never a full authentication. By default the bind is rejected; when the
+		// operator opted in, report "password verified, factor outstanding" so
+		// the LDAP layer can pass the password check without granting access.
+		if errors.Is(err, ErrTwoFactorRequired) {
+			if !r.passwordOnlyTwoFactor {
+				r.logger.Warn("icewarp bind rejected: account requires 2FA, which the bridge cannot provide (see LDAP_2FA_PASSWORD_BIND)", "username", username)
+				return users.ErrInvalidCredentials
+			}
+			r.logger.Info("icewarp bind: password accepted without IceWarp second factor", "username", username)
+			return users.ErrSecondFactorRequired
+		}
 		if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrAccountDisabled) {
 			return users.ErrInvalidCredentials
 		}

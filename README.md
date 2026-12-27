@@ -38,12 +38,33 @@ dev stack):
 | `LDAP_SERVICE_ACCOUNTS`  | `<ICEWARP_ADMIN_EMAIL>`         | comma-separated accounts allowed to search/add/modify/delete (Keycloak's bind account); see [Access control](#access-control) |
 | `LDAP_USER_BASE_DN`      | `ou=people,dc=icewarp,dc=local` | DN users are exposed under                                         |
 | `LDAP_EMAIL_AS_UID`      | *(off)*                         | expose the primary email as the `uid`/RDN (Keycloak "Use email as username") |
+| `LDAP_2FA_PASSWORD_BIND` | *(off)*                         | let accounts with IceWarp 2FA bind with the password alone (bind only, no search/write); off rejects them. See [Two-factor accounts](#two-factor-accounts) |
 | `LDAP_GROUP_BASE_DN`     | `ou=groups,dc=icewarp,dc=local` | serve groups as LDAP entries + add `memberOf` to users (Keycloak Group mapper); empty disables it |
 | `LOG_LEVEL`              | `info`                          | `debug` \| `info` \| `warn` \| `error`                             |
 | `INTROSPECT_ICEWARP`     | *(off)*                         | a dir (or truthy) dumps raw IceWarp request/response bodies to disk |
 
 Logging is `log/slog` to stderr. At `debug` the server logs one line per incoming
 LDAP request and one per outgoing IceWarp RPC call.
+
+#### Two-factor accounts
+
+An LDAP simple bind carries only a password, so the bridge cannot pass IceWarp's
+second factor along.
+
+- **The service account (`ICEWARP_ADMIN_EMAIL`) must not have 2FA.** If it does —
+  or the domain enforces 2FA without exempting it — the bridge cannot open its
+  admin session: every search and write fails (`OperationsError`), and the log says
+  `service account requires 2FA`.
+- **User accounts with 2FA are rejected by default** (`InvalidCredentials`, with
+  a warning in the log).
+- Setting `LDAP_2FA_PASSWORD_BIND` lets them bind with the password alone. Such
+  a bind only confirms the password — the connection cannot search or write —
+  but it does mean IceWarp's second factor is **skipped** for everything that
+  logs in through the bridge. Enable it only if the consumer enforces its own
+  second factor for these users; in Keycloak that means a **required** OTP step,
+  not the default conditional one, which only asks users who have already set up
+  OTP in Keycloak. Check the password-before-2FA behaviour of your IceWarp
+  version first (`docs/icewarp-api.md` §3).
 
 **No create/modify timestamps — use full sync.** IceWarp exposes no account
 creation or modification time the bridge can serve (see `docs/icewarp.md`), so

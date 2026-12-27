@@ -138,6 +138,12 @@ guessing gets wrong.
   - `auth_login_invalid` — wrong credentials. **Tarpitted** (~25–30 s, see
     [§8](#8-failed-bind--anti-brute-force-tarpit)). A misconfigured service
     password will make startup auth hang for ~30 s, not fail fast.
+  - `auth_two_factor_required` — the service account has 2FA enabled (or the
+    domain enforces it). The bridge logs in with a password only and has no
+    second factor to send, so it can never obtain a session: the client returns
+    `ErrServiceAccountTwoFactor`, logs an error naming the account, and every
+    search and write fails. **The service account must not have 2FA** — disable
+    it for that account or exempt it from the domain policy.
 - **Rights:** any valid account can authenticate (a non-admin login succeeds and
   returns a sid). Per-command authorization is enforced separately, so the
   bridge **must use an admin service account** or the account-management
@@ -159,7 +165,7 @@ The bind primitive: validate a user's own password. **No admin session needed.**
   | `digest`          | yes | empty string  | used instead of `password` when `authtype=1`; send empty |
   | `authtype`        | yes | `0` = plaintext, `1` = RSA digest | bridge uses `0` |
   | `persistentlogin` | yes | `0` / `1`     | bridge uses `0` |
-  | `totpcode`        | no  | string        | only if 2FA is enforced; omit otherwise |
+  | `totpcode`        | no  | string        | second factor for a 2FA account; the bridge never sends it (an LDAP simple bind carries only a password) |
 
 - **Request:**
 
@@ -194,11 +200,38 @@ The bind primitive: validate a user's own password. **No admin session needed.**
   | -------------------- | --------------------------------------------- | ------- | ------------ |
   | `auth_login_invalid` | wrong password, **or** unknown account, **or** unknown domain | **tarpit ~25–30 s** | `LDAPResultInvalidCredentials` |
   | `account_disabled_2` | correct password but account is **disabled**  | **immediate** | `LDAPResultInvalidCredentials` |
+  | `auth_two_factor_required` | correct password but account has **2FA** enabled | **immediate** | `LDAPResultInvalidCredentials`, or a bind-only `LDAPResultSuccess` with `LDAP_2FA_PASSWORD_BIND` — see below |
 
   Wrong password and unknown account return the **same** uid — no account
   enumeration. The disabled-account case is the one fast, distinguishable
   failure. See [§8](#8-failed-bind--anti-brute-force-tarpit) for timeout
   guidance.
+
+  **2FA accounts.** The bridge cannot send `totpcode` — an LDAP simple bind
+  carries a password and nothing else — so it can never complete a 2FA login.
+  What it does with `auth_two_factor_required` is the operator's choice:
+
+  - **Default: reject.** The bind fails with `LDAPResultInvalidCredentials` and
+    the bridge logs a warning naming the account. IceWarp's second factor is
+    never bypassed; 2FA accounts simply cannot log in through the bridge.
+  - **`LDAP_2FA_PASSWORD_BIND` set: bind only.** The bind answers
+    `LDAPResultSuccess`, but the connection is **not** authorised — a following
+    search, add, modify or delete gets `LDAPResultInsufficientAccessRights`.
+    That is enough for Keycloak, which validates a user's password on a
+    separate connection and does nothing else with it. It also means IceWarp's
+    second factor is skipped for every LDAP consumer, so turn it on only when
+    the consumer enforces its own (see "Two-factor accounts" in the README).
+
+  The opt-in is only sound if the server validates the password _before_
+  demanding the second factor, and lets the disabled check win over it: a wrong
+  password on a 2FA account must yield `auth_login_invalid`, a disabled 2FA
+  account `account_disabled_2`. That ordering has been reported but is **not
+  covered by the automated dev-stack tests** — the admin API has no documented
+  way to enrol an account in 2FA. Verify it on your IceWarp version with
+  `TestClientE2ETwoFactor` (set `ICEWARP_E2E_2FA_EMAIL` /
+  `ICEWARP_E2E_2FA_PASSWORD` to an enrolled account) before enabling the
+  option; if a wrong password ever returns `auth_two_factor_required`, leave it
+  off.
 
 ---
 
@@ -648,6 +681,8 @@ flags do not stick. Documented for completeness; the bridge does not need them.
 | ---------------------------------- | ------------------------------ | ------- | --------------------- |
 | `auth_login_invalid`               | `getauthtoken`, `authenticate` | wrong password / unknown account / unknown domain (**tarpit**) | `InvalidCredentials` |
 | `account_disabled_2`               | `getauthtoken`                 | correct password, account disabled (**immediate**) | `InvalidCredentials` |
+| `auth_two_factor_required`         | `getauthtoken`                 | correct password, account has 2FA (**immediate**) | `InvalidCredentials`; bind-only `Success` with `LDAP_2FA_PASSWORD_BIND` (see [§3](#3-getauthtoken--ldap-user-bind-password-validation)) |
+| `auth_two_factor_required`         | `authenticate`                 | the **service account** has 2FA; the bridge cannot log in | `OperationsError` on every search/write — disable 2FA for the service account (see [§2](#2-authenticate--service-account-session-login)) |
 | `session_invalid`                  | all session commands           | missing / expired / wrong `sid` | re-authenticate, retry |
 | `account_invalid`                  | `getaccountproperties`, `set*`, `*accountmembers` (§10) | no such account / group | `NoSuchObject` |
 | `account_email_parameter_missing`  | account commands               | `accountemail` omitted | `ProtocolError` (bridge bug) |

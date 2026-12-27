@@ -210,6 +210,70 @@ func TestBindBackendUnavailable(t *testing.T) {
 	}
 }
 
+// twoFactorRepo models a backend with one fully authenticating account
+// (password "secret") and one whose correct password ("2fa-secret") still
+// leaves a second factor outstanding.
+type twoFactorRepo struct{ users.Repository }
+
+func (twoFactorRepo) Authenticate(_ context.Context, _, password string) error {
+	switch password {
+	case "secret":
+		return nil
+	case "2fa-secret":
+		return users.ErrSecondFactorRequired
+	}
+	return users.ErrInvalidCredentials
+}
+
+func (twoFactorRepo) List(_ context.Context, _ users.Query) ([]users.User, error) {
+	return nil, nil
+}
+
+func searchPeople(conn *ldap.Conn) error {
+	_, err := conn.Search(ldap.NewSearchRequest(testBaseDN, ldap.ScopeWholeSubtree,
+		ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", nil, nil))
+	return err
+}
+
+// TestBindSecondFactorRequiredGrantsNoAccess: a password-only bind of a 2FA
+// account answers Success (the password check Keycloak asks for) but must not
+// authorise the connection — otherwise the password alone would unlock the
+// backend's admin session.
+func TestBindSecondFactorRequiredGrantsNoAccess(t *testing.T) {
+	addr := startServer(t, twoFactorRepo{})
+	conn := dial(t, addr)
+
+	if err := conn.Bind("uid=victim,"+testBaseDN, "2fa-secret"); err != nil {
+		t.Fatalf("bind with correct password of a 2FA account: %v", err)
+	}
+	if err := searchPeople(conn); !ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights) {
+		t.Fatalf("search after 2FA-pending bind: got %v, want InsufficientAccessRights", err)
+	}
+	if err := conn.Del(ldap.NewDelRequest("uid=other,"+testBaseDN, nil)); !ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights) {
+		t.Fatalf("delete after 2FA-pending bind: got %v, want InsufficientAccessRights", err)
+	}
+}
+
+// TestBindSecondFactorRequiredDropsEarlierAccess: rebinding as a 2FA account on
+// a connection that was fully bound must not keep the earlier bind's rights.
+func TestBindSecondFactorRequiredDropsEarlierAccess(t *testing.T) {
+	addr := startServer(t, twoFactorRepo{})
+	conn := dial(t, addr)
+
+	if err := conn.Bind("uid=admin,"+testBaseDN, "secret"); err != nil {
+		t.Fatalf("full bind: %v", err)
+	}
+	if err := searchPeople(conn); err != nil {
+		t.Fatalf("search after full bind: %v", err)
+	}
+	if err := conn.Bind("uid=victim,"+testBaseDN, "2fa-secret"); err != nil {
+		t.Fatalf("rebind as 2FA account: %v", err)
+	}
+	if err := searchPeople(conn); !ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights) {
+		t.Fatalf("search after rebind as 2FA account: got %v, want InsufficientAccessRights", err)
+	}
+}
+
 // TestSearchBackendErrorFailsNotEmpty: when enrichment hits a backend outage the
 // search must fail, not return an empty result — an empty result reads to
 // Keycloak as "user deleted" and gets the account removed/disabled.

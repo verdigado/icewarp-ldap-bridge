@@ -10,6 +10,9 @@ import (
 // called automatically by the session commands; call it directly only to
 // validate credentials up front. The bad-credentials failure is tarpitted
 // (~25-30s), so give the context ample timeout.
+//
+// The service account must not have 2FA enabled: the bridge has no second
+// factor to send, so such a login fails with ErrServiceAccountTwoFactor.
 func (c *Client) Authenticate(ctx context.Context) error {
 	// Clear the cached sid first so a failed re-auth doesn't leave a stale
 	// invalid session that session() would return on the next call.
@@ -24,6 +27,14 @@ func (c *Client) Authenticate(ctx context.Context) error {
 		Password: c.password,
 	}, &res)
 	if err != nil {
+		// The bridge logs in with a password only and cannot answer a 2FA
+		// challenge, so a service account with 2FA can never get a session.
+		// Name the cause instead of surfacing a bare API error on every search.
+		var ae *APIError
+		if errors.As(err, &ae) && ae.UID == "auth_two_factor_required" {
+			c.logger.Error("icewarp: service account requires 2FA, which the bridge cannot provide; disable 2FA for it or exempt it from the domain's 2FA policy", "email", c.email)
+			return fmt.Errorf("%w (%s)", ErrServiceAccountTwoFactor, c.email)
+		}
 		return err
 	}
 	if sid == "" {
@@ -37,7 +48,9 @@ func (c *Client) Authenticate(ctx context.Context) error {
 
 // GetAuthToken validates a user's password by binding as them (no admin session
 // needed). It returns the auth token plus the account's name on success, or
-// ErrInvalidCredentials / ErrAccountDisabled on failure.
+// ErrInvalidCredentials / ErrAccountDisabled / ErrTwoFactorRequired on failure.
+// ErrTwoFactorRequired is still a failure: no token is issued and the returned
+// *AuthToken is nil.
 //
 // The invalid-credentials path is tarpitted ~25-30s server-side; the context
 // timeout for this call should be >= 60s.
@@ -58,6 +71,8 @@ func (c *Client) GetAuthToken(ctx context.Context, email, password string) (*Aut
 				return nil, ErrInvalidCredentials
 			case "account_disabled_2":
 				return nil, ErrAccountDisabled
+			case "auth_two_factor_required":
+				return nil, ErrTwoFactorRequired
 			}
 		}
 		return nil, err

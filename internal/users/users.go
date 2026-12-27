@@ -16,6 +16,11 @@ var (
 	ErrNotFound           = errors.New("users: not found")
 	ErrAlreadyExists      = errors.New("users: already exists")
 	ErrInvalidCredentials = errors.New("users: invalid credentials")
+	// ErrSecondFactorRequired means the password is correct but the backend
+	// demands a second factor the bridge cannot collect over an LDAP simple bind.
+	// The password is verified, the identity is not: a caller may report the
+	// password check as passed, but must not grant the connection any access.
+	ErrSecondFactorRequired = errors.New("users: second factor required")
 )
 
 // User is the domain object the bridge serves. The bridge exists only to project
@@ -64,6 +69,8 @@ type Query struct {
 type Repository interface {
 	// Authenticate validates a username/password, returning
 	// ErrInvalidCredentials on any failure (wrong password, unknown, disabled).
+	// A backend may return ErrSecondFactorRequired instead of nil when the
+	// password is correct but a second factor is still outstanding.
 	Authenticate(ctx context.Context, username, password string) error
 	// Get returns one user by username, or ErrNotFound.
 	Get(ctx context.Context, username string) (User, error)

@@ -31,6 +31,7 @@ var envVars = []struct{ name, def, desc string }{
 	{"LDAP_SERVICE_ACCOUNTS", "", "comma-separated accounts allowed to search/add/modify/delete over LDAP (the Keycloak bind account); all others can only bind; set it empty to allow none (default: $ICEWARP_ADMIN_EMAIL, or the seeded admin with --use-in-memory-dummy)"},
 	{"LDAP_USER_BASE_DN", "ou=people,dc=icewarp,dc=local", "DN users are exposed under"},
 	{"LDAP_EMAIL_AS_UID", "", "expose the primary email as the uid/RDN, for Keycloak's \"Use email as username\"; off when empty"},
+	{"LDAP_2FA_PASSWORD_BIND", "", "let accounts with IceWarp 2FA bind with the password alone (bind only, no search/write); this skips IceWarp's second factor, so enable it only if the LDAP consumer (Keycloak) enforces its own; off when empty, which rejects those binds"},
 	{"LDAP_GROUP_BASE_DN", "ou=groups,dc=icewarp,dc=local", "serve groups as LDAP entries under this DN and add memberOf to users (Keycloak Group mapper); empty disables it"},
 	{"LOG_LEVEL", "info", "log level: debug | info | warn | error"},
 	{"INTROSPECT_ICEWARP", "", "dir (or a truthy value) to dump raw IceWarp RPC bodies; off when empty"},
@@ -104,7 +105,11 @@ func buildRepository(useMemory bool, logger *slog.Logger) users.Repository {
 	}
 	client := icewarp.NewClient(endpoint, adminEmail, adminPassword, opts...)
 	logger.Info("backend: IceWarp", "url", endpoint, "domain", domain)
-	return icewarp.NewRepository(client, domain, logger)
+	twoFactorBind := truthy(env("LDAP_2FA_PASSWORD_BIND"))
+	if twoFactorBind {
+		logger.Warn("LDAP_2FA_PASSWORD_BIND is on: accounts with IceWarp 2FA bind with the password alone; the LDAP consumer must enforce a second factor itself")
+	}
+	return icewarp.NewRepository(client, domain, logger, icewarp.WithPasswordOnlyTwoFactorBind(twoFactorBind))
 }
 
 // adminEmail returns the IceWarp service account: ICEWARP_ADMIN_EMAIL, or

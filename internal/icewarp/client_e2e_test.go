@@ -255,3 +255,65 @@ func emails(accounts []icewarp.Account) []string {
 	}
 	return out
 }
+
+// TestClientE2ETwoFactor verifies, against a live server, the claim the bridge's
+// 2FA handling rests on: IceWarp checks the password BEFORE it demands the
+// second factor, and the disabled check wins over the 2FA one. If that did not
+// hold, auth_two_factor_required would say nothing about the password, and
+// LDAP_2FA_PASSWORD_BIND would let anyone bind as a 2FA account.
+//
+// The admin API has no documented way to enrol an account in 2FA, so the test
+// needs an account that is already enrolled:
+//
+//	ICEWARP_E2E_2FA_EMAIL     its address
+//	ICEWARP_E2E_2FA_PASSWORD  its correct password
+//
+// It is skipped when these are unset. The account is disabled for a moment and
+// re-enabled on cleanup. The wrong-password steps are tarpitted (~25-30s each).
+func TestClientE2ETwoFactor(t *testing.T) {
+	email, password := os.Getenv("ICEWARP_E2E_2FA_EMAIL"), os.Getenv("ICEWARP_E2E_2FA_PASSWORD")
+	if email == "" || password == "" {
+		t.Skip("set ICEWARP_E2E_2FA_EMAIL and ICEWARP_E2E_2FA_PASSWORD to an account with 2FA enabled to run the 2FA e2e")
+	}
+	client, _ := newClient(t)
+
+	// Correct password → the 2FA sentinel, and no token.
+	tok, err := client.GetAuthToken(withTimeout(t, 90*time.Second), email, password)
+	if !errors.Is(err, icewarp.ErrTwoFactorRequired) {
+		t.Fatalf("correct password: got token=%v err=%v, want ErrTwoFactorRequired (is 2FA enabled on %s?)", tok != nil, err, email)
+	}
+
+	// Wrong passwords must NOT reach the 2FA answer. Cover a near miss, an
+	// unrelated string and a single character: none may look like a verified
+	// password.
+	for _, wrong := range []string{password + "x", "Wrong#Passw0rd!", "x"} {
+		_, err := client.GetAuthToken(withTimeout(t, 90*time.Second), email, wrong)
+		if errors.Is(err, icewarp.ErrTwoFactorRequired) {
+			t.Fatalf("wrong password answered auth_two_factor_required: the password is NOT checked before the second factor, so it must never be treated as a successful bind")
+		}
+		if !errors.Is(err, icewarp.ErrInvalidCredentials) {
+			t.Fatalf("wrong password: got %v, want ErrInvalidCredentials", err)
+		}
+	}
+
+	// Disabled wins over 2FA, for the correct and for a wrong password alike
+	// (a wrong password on a disabled account must not turn into the 2FA answer).
+	t.Cleanup(func() {
+		if err := client.SetAccountProperties(withTimeout(t, 30*time.Second), email,
+			icewarp.StringProperty("u_accountdisabled", "0"),
+		); err != nil {
+			t.Errorf("re-enable %s: %v (re-enable it by hand)", email, err)
+		}
+	})
+	if err := client.SetAccountProperties(withTimeout(t, 30*time.Second), email,
+		icewarp.StringProperty("u_accountdisabled", "1"),
+	); err != nil {
+		t.Fatalf("disable account: %v", err)
+	}
+	if _, err := client.GetAuthToken(withTimeout(t, 90*time.Second), email, password); !errors.Is(err, icewarp.ErrAccountDisabled) {
+		t.Fatalf("disabled, correct password: got %v, want ErrAccountDisabled", err)
+	}
+	if _, err := client.GetAuthToken(withTimeout(t, 90*time.Second), email, password+"x"); errors.Is(err, icewarp.ErrTwoFactorRequired) {
+		t.Fatalf("disabled, wrong password answered auth_two_factor_required")
+	}
+}
