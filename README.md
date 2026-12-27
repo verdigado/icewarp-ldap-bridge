@@ -35,6 +35,7 @@ dev stack):
 | `ICEWARP_DOMAIN`         | `icewarp.local`                 | mail domain                                                        |
 | `ICEWARP_ADMIN_EMAIL`    | `admin@<ICEWARP_DOMAIN>`        | service account; must be an IceWarp **admin**                      |
 | `ICEWARP_ADMIN_PASSWORD` | *(required)*                    | no default; set it (the dev value is in `.env.example`)            |
+| `LDAP_SERVICE_ACCOUNTS`  | `<ICEWARP_ADMIN_EMAIL>`         | comma-separated accounts allowed to search/add/modify/delete (Keycloak's bind account); see [Access control](#access-control) |
 | `LDAP_USER_BASE_DN`      | `ou=people,dc=icewarp,dc=local` | DN users are exposed under                                         |
 | `LDAP_EMAIL_AS_UID`      | *(off)*                         | expose the primary email as the `uid`/RDN (Keycloak "Use email as username") |
 | `LDAP_GROUP_BASE_DN`     | `ou=groups,dc=icewarp,dc=local` | serve groups as LDAP entries + add `memberOf` to users (Keycloak Group mapper); empty disables it |
@@ -49,6 +50,27 @@ creation or modification time the bridge can serve (see `docs/icewarp.md`), so
 entries carry no `createTimestamp`/`modifyTimestamp`. Keycloak's *Periodic Changed
 Users Sync* relies on `modifyTimestamp` to find changed accounts and would sync
 nothing — configure the LDAP federation with **Periodic Full Sync** instead.
+
+### Access control
+
+The bridge carries out every LDAP operation with its IceWarp **admin** session,
+so it decides itself who may do what:
+
+- **Service accounts** (`LDAP_SERVICE_ACCOUNTS`, default: the account in
+  `ICEWARP_ADMIN_EMAIL`) may search, add, modify and delete after binding. Set
+  Keycloak's *Bind DN* to one of them. Names are mailbox local parts or full
+  emails in `ICEWARP_DOMAIN`. Setting the variable to an empty value allows no
+  service account at all (a bind-only bridge). With `--use-in-memory-dummy` the
+  default is the seeded `admin` user instead.
+- **Every other account** can only bind — enough for Keycloak to check a user's
+  password. Search, add, modify and delete answer `insufficientAccessRights`.
+- A new bind on a connection always replaces the previous one's rights, even
+  when it fails or when the two binds overlap.
+
+A service account's mailbox password therefore grants full control over all
+accounts. The listener is plain LDAP (no TLS), so also restrict the bridge port
+(`--addr`, default `:3389` on all interfaces) to Keycloak — bind it to a private
+interface or firewall it.
 
 ### Attribute mapping
 
@@ -220,7 +242,7 @@ Drives a live LDAP server over the wire, asserting the protocol behaviour
 suite runs against **the bridge (either backend)** or a stock **OpenLDAP**; point
 `LDAP_E2E_*` at the target (see `test/e2e/config_test.go` for the variables). The
 bind account must be a user DN under the base DN (`uid=admin,ou=people,…`, not the
-root).
+root) and, against the bridge, one of its `LDAP_SERVICE_ACCOUNTS`.
 
 ```bash
 # against the bridge with the in-memory backend (seeded admin / "password");

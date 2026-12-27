@@ -81,3 +81,12 @@ For write-back (sync to LDAP / provisioning) additionally:
 5. **Add**, **Modify** (`REPLACE`/`ADD`/`REMOVE`), and **Delete**.
 6. **Password update** via `REPLACE userPassword`.
 7. **ModifyDN** if usernames (RDNs) can change.
+
+## Authorization
+
+The two binds carry different rights, and the server must enforce that itself:
+only the **service account** may search and write; a **user bind** proves a
+password and grants nothing more. Keycloak never searches or writes on the
+user-bind connection, so refusing those operations there costs nothing. The
+bridge implements this with `LDAP_SERVICE_ACCOUNTS` (see the README's *Access
+control*).

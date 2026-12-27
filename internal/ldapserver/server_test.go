@@ -15,6 +15,10 @@ import (
 
 const testBaseDN = "ou=people,dc=icewarp,dc=local"
 
+// testServiceAccounts are the accounts the test servers let search and write.
+// "mallory" is deliberately absent: it stands for an ordinary mailbox user.
+var testServiceAccounts = []string{"admin", "johndoe", "carol", "alice"}
+
 // startServer runs a Server backed by repo on a free local port and returns its
 // address. The server is stopped on test cleanup.
 func startServer(t *testing.T, repo users.Repository) string {
@@ -24,7 +28,7 @@ func startServer(t *testing.T, repo users.Repository) string {
 // startServerSchema is startServer with an explicit Schema (e.g. EmailAsUID).
 func startServerSchema(t *testing.T, repo users.Repository, schema Schema) string {
 	t.Helper()
-	srv, err := New(repo, schema, nil)
+	srv, err := New(repo, schema, testServiceAccounts, nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -511,5 +515,174 @@ func TestSearchUsersByMemberOfPushesDown(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&repo.gets); got != 1 {
 		t.Fatalf("enriched %d users for a group-member search, want 1 (pushed down to the group's members)", got)
+	}
+}
+
+// ordinaryUserRepo seeds a service account, an ordinary user and a victim.
+func ordinaryUserRepo() *memory.Repository {
+	repo := memory.New()
+	repo.Seed(users.User{Username: "admin", Password: "secret"})
+	repo.Seed(users.User{Username: "mallory", Password: "secret"})
+	repo.Seed(users.User{Username: "victim", Password: "victim-secret"})
+	return repo
+}
+
+// assertNoAccess checks that conn can neither read nor change the directory.
+func assertNoAccess(t *testing.T, conn *ldap.Conn, repo *memory.Repository) {
+	t.Helper()
+	denied := func(op string, err error) {
+		t.Helper()
+		if !ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights) {
+			t.Errorf("%s: err = %v, want insufficientAccessRights", op, err)
+		}
+	}
+
+	_, err := conn.Search(ldap.NewSearchRequest(testBaseDN, ldap.ScopeWholeSubtree,
+		ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", nil, nil))
+	denied("search", err)
+
+	mod := ldap.NewModifyRequest("uid=victim,"+testBaseDN, nil)
+	mod.Replace("userPassword", []string{"taken-over"})
+	denied("modify", conn.Modify(mod))
+
+	add := ldap.NewAddRequest("uid=ghost,"+testBaseDN, nil)
+	add.Attribute("objectClass", []string{"inetOrgPerson"})
+	add.Attribute("sn", []string{"Ghost"})
+	denied("add", conn.Add(add))
+
+	denied("delete", conn.Del(ldap.NewDelRequest("uid=victim,"+testBaseDN, nil)))
+
+	ctx := context.Background()
+	if err := repo.Authenticate(ctx, "victim", "victim-secret"); err != nil {
+		t.Errorf("victim's password no longer works: %v", err)
+	}
+	if _, err := repo.Get(ctx, "ghost"); !errors.Is(err, users.ErrNotFound) {
+		t.Errorf("ghost account lookup: err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestOrdinaryUserBindGrantsNoAccess: an account that is not a service account
+// can bind (so Keycloak can check its password) but must not be able to search
+// or write — the backend would carry those out with its admin session.
+func TestOrdinaryUserBindGrantsNoAccess(t *testing.T) {
+	repo := ordinaryUserRepo()
+	conn := dial(t, startServer(t, repo))
+
+	if err := conn.Bind("uid=mallory,"+testBaseDN, "secret"); err != nil {
+		t.Fatalf("ordinary user bind failed: %v", err)
+	}
+	assertNoAccess(t, conn, repo)
+}
+
+// TestRebindDropsServiceAccountAccess: a later bind on the same connection —
+// failed, or as an ordinary user — replaces the service account's rights.
+func TestRebindDropsServiceAccountAccess(t *testing.T) {
+	for name, rebind := range map[string]struct {
+		dn, password string
+		wantErr      bool
+	}{
+		"failed rebind":        {"uid=admin," + testBaseDN, "wrong", true},
+		"ordinary user rebind": {"uid=mallory," + testBaseDN, "secret", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := ordinaryUserRepo()
+			conn := dial(t, startServer(t, repo))
+
+			if err := conn.Bind("uid=admin,"+testBaseDN, "secret"); err != nil {
+				t.Fatalf("service account bind failed: %v", err)
+			}
+			if _, err := conn.Search(ldap.NewSearchRequest(testBaseDN, ldap.ScopeWholeSubtree,
+				ldap.NeverDerefAliases, 0, 0, false, "(objectClass=*)", nil, nil)); err != nil {
+				t.Fatalf("service account search failed: %v", err)
+			}
+			if err := conn.Bind(rebind.dn, rebind.password); (err != nil) != rebind.wantErr {
+				t.Fatalf("rebind: err = %v, wantErr %v", err, rebind.wantErr)
+			}
+			assertNoAccess(t, conn, repo)
+		})
+	}
+}
+
+// slowAdminRepo delays the admin's Authenticate until release is closed,
+// signalling on entered once it is in flight.
+type slowAdminRepo struct {
+	*memory.Repository
+	entered, release chan struct{}
+}
+
+func (r *slowAdminRepo) Authenticate(ctx context.Context, username, password string) error {
+	if username == "admin" {
+		close(r.entered)
+		<-r.release
+	}
+	return r.Repository.Authenticate(ctx, username, password)
+}
+
+// TestOverlappingBindNewestWins: requests on one connection are served
+// concurrently, so a slow service-account bind can finish after a newer bind
+// as an ordinary user. The newer bind owns the connection: the late one must
+// not hand its rights back.
+func TestOverlappingBindNewestWins(t *testing.T) {
+	mem := ordinaryUserRepo()
+	repo := &slowAdminRepo{Repository: mem, entered: make(chan struct{}), release: make(chan struct{})}
+	conn := dial(t, startServer(t, repo))
+
+	adminBind := make(chan error, 1)
+	go func() { adminBind <- conn.Bind("uid=admin,"+testBaseDN, "secret") }()
+	select {
+	case <-repo.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("admin bind never reached the backend")
+	}
+
+	if err := conn.Bind("uid=mallory,"+testBaseDN, "secret"); err != nil {
+		t.Fatalf("ordinary user bind failed: %v", err)
+	}
+	close(repo.release)
+	if err := <-adminBind; err != nil {
+		t.Fatalf("service account bind failed: %v", err)
+	}
+	assertNoAccess(t, conn, mem)
+}
+
+// TestConnectionStateDroppedOnClose: a closed connection leaves no auth state
+// behind.
+func TestConnectionStateDroppedOnClose(t *testing.T) {
+	srv, err := New(ordinaryUserRepo(), Schema{BaseUserDN: testBaseDN}, testServiceAccounts, nil)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	srv.beginBind(7, 1)
+	srv.grantAccess(7, 1)
+	if !srv.isAuthed(7) {
+		t.Fatal("service account bind did not grant access")
+	}
+	srv.beginBind(7, 3)
+	srv.beginBind(7, 2) // older bind scheduled late: must not take over
+	srv.grantAccess(7, 2)
+	if srv.isAuthed(7) {
+		t.Fatal("an older bind granted access after a newer one started")
+	}
+	srv.grantAccess(7, 3)
+	srv.forgetConn(7)
+	if srv.isAuthed(7) || len(srv.lastBind) != 0 {
+		t.Fatalf("state left after close: authed=%v lastBind=%v", srv.authed, srv.lastBind)
+	}
+}
+
+// TestServiceAccountMatching: the configured name may be a full email in the
+// schema's domain and is matched case-insensitively against the bind DN.
+func TestServiceAccountMatching(t *testing.T) {
+	repo := ordinaryUserRepo()
+	schema := Schema{BaseUserDN: testBaseDN, Domain: "icewarp.local"}
+	srv, err := New(repo, schema, []string{" Admin@IceWarp.local "}, nil)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	if _, ok := srv.serviceAccounts["admin"]; !ok || len(srv.serviceAccounts) != 1 {
+		t.Fatalf("serviceAccounts = %v, want only admin", srv.serviceAccounts)
+	}
+	if _, err := New(repo, schema, []string{"admin@elsewhere.example"}, nil); err == nil {
+		t.Fatal("foreign-domain service account accepted, want error")
 	}
 }
